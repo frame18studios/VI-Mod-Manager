@@ -1,6 +1,6 @@
 # VI Mod Manager — v0.3 (Experimental)
 
-Status: v0.3 release candidate — documentation, tests and local builds are ready for publication. This is the proposed release description, not a published release; no tag or GitHub Release has been created. The published download remains v0.2. See "Release readiness" below for the verification record.
+Status: v0.3 is published as a normal GitHub Release. This is the release description for the `v0.3` tag; the previous release remains v0.2. See "Release readiness" below for the verification record.
 
 ## What's new in v0.3
 
@@ -41,7 +41,7 @@ Status: v0.3 release candidate — documentation, tests and local builds are rea
 - **Clear refusals** — HTML served instead of a file, login-gated or token-gated pages, `401`/`403` file hosts, CAPTCHA-only downloads, and unsupported containers all report why the import cannot continue and ask you to supply the file's own link or download it in your browser.
 - **Configurable imports** — queued and resumable downloads with retries, a stable `.part` + JSON sidecar per source link, an Auto ceiling (25% of free space, capped at 64 GB) or a manual ceiling clamped to 64 GB even when the settings file was hand-edited, recent-link reuse, real server filenames for fetched archives, and opt-in SHA-256 re-verification on import.
 - **Honest resume checkpoints** — a sidecar records only bytes that were written and appended to the rolling hash, and the partial is flushed to stable storage before the checkpoint is saved. A cancellation between reading a chunk and writing it can no longer make a resume hash zeros; invalid entries in a pasted queue are reported while the rest still downloads.
-- **The rebuilt local reference EXEs include all v0.3 work.** The committed `publish/` binaries were previously v0.2 builds; they have been rebuilt from the current v0.3 source. Published release assets remain v0.2.
+- **The rebuilt local reference EXEs include all v0.3 work.** The committed `publish/` binaries were previously v0.2 builds; they have been rebuilt from the current v0.3 source. Tagged release assets are built by CI from the v0.3 source.
 
 ## Overview
 
@@ -51,14 +51,14 @@ Status: v0.3 release candidate — documentation, tests and local builds are rea
 
 ## Downloads
 
-Two standalone Windows x64 executables are built locally from the v0.3 source; no distribution ZIP archive and no installer. The published download remains [v0.2](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2) until v0.3 is released.
+Two standalone Windows x64 executables are built by CI from the v0.3 source; no distribution ZIP archive and no installer. The published download is [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3); the previous [v0.2](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2) release remains available.
 
 | File | Type | Notes |
 | --- | --- | --- |
 | `ViModManager.exe` | Self-contained | Includes the .NET 10 runtime (~46 MB). Runs on Windows x64 without prerequisites. |
 | `ViModManager-light.exe` | Framework-dependent | Compact (~26 MB). Requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). |
 
-The committed `publish/` folder holds local reference builds, not the authoritative download source. When a `v0.3` tag is published, its release assets will be authoritative and will include `SHA256SUMS.txt`; verify a download before running it.
+The committed `publish/` folder holds local reference builds, not the authoritative download source. The `v0.3` tag's release assets are authoritative and include `SHA256SUMS.txt`; verify a download before running it.
 
 ## Planned code signing policy
 
@@ -97,8 +97,8 @@ The SignPath Foundation application is still pending. Until it is approved, VI M
 
 ## Release readiness
 
-The v0.3 source tree is ready to publish as a normal GitHub Release when you choose to do so. The
-record below is local only; no commit, tag, push, or release has been performed for v0.3.
+The v0.3 source tree was committed, pushed, tagged, and published as a normal GitHub Release. The
+record below documents the checks performed before tagging.
 
 | Check | Status |
 | --- | --- |
@@ -111,10 +111,11 @@ record below is local only; no commit, tag, push, or release has been performed 
 | Network behaviour | No telemetry or background downloads; only user-started HTTPS fetches |
 | Signing | Unsigned pending SignPath approval; SmartScreen warning documented |
 
-Publication steps (only on explicit request): commit the source, tag `v0.3`, publish a normal
-GitHub Release with these notes, attach the two freshly built EXEs and `SHA256SUMS.txt` from that
-tag, and leave the `v0.2` download available for comparison. The `publish/` files in the repository
-are reference copies; release assets must come from the tagged workflow build.
+Publication record: the source was committed and pushed to `main`, tagged `v0.3`, and the tag was
+pushed. The tagged workflow built and attached the two EXEs and `SHA256SUMS.txt` to the release,
+with these notes as the description; the `v0.2` download remains available for comparison. The
+`publish/` files in the repository are reference copies; release assets come from the tagged
+workflow build.
 
 ## License and legal scope
 

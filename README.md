@@ -26,14 +26,14 @@
 
 ## Download
 
-Grab one of the two standalone Windows x64 executables from the [v0.2 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2). No installer or archive is required — just run the EXE. The [`publish/` folder](publish/) holds rebuilt local v0.3 reference copies; the published release assets remain authoritative.
+Grab one of the two standalone Windows x64 executables from the [v0.3 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3). No installer or archive is required — just run the EXE. The previous [v0.2 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2) remains available. The [`publish/` folder](publish/) holds local reference copies; the tagged release assets are authoritative.
 
 | File | Size | Requirements |
 | --- | --- | --- |
 | `ViModManager.exe` | ~46 MB | None — self-contained, includes the .NET 10 runtime. |
 | `ViModManager-light.exe` | ~26 MB | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) must already be installed. |
 
-The published v0.2 highlights and the in-progress v0.3 changes are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md); v0.3 remains source/local-reference work until you publish it. GitHub Releases are the authoritative download source; the committed `publish/` EXEs are rebuilt local reference copies, not the authoritative assets. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
+The published v0.2 highlights and the v0.3 changes are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md). GitHub Releases are the authoritative download source; the committed `publish/` EXEs are local reference copies, not the authoritative assets. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
 
 > **Where to put it:** Run the EXE from any writable folder. Avoid `Program Files` or other protected locations. On first launch the app creates `data/`, `mods/`, and `backups/` beside the EXE, or under `VIMM_DATA_ROOT` (or `VMM_DATA_ROOT`) if that variable is set. Only one instance can use a given data root at a time; a second launch is refused until the first is closed.
 
@@ -150,7 +150,7 @@ dotnet test tests/ViModManager.Tests.csproj -c Release --nologo
 dotnet run --project src/ViModManager.csproj
 ```
 
-CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` folder and attached them to the `v0.2` tag. The committed `publish/` folder now holds rebuilt v0.3 local reference copies; it is not the authoritative download source. Full instructions are in [BUILDING.md](BUILDING.md).
+CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` folder and attaches them to each release tag, including `v0.3`. The committed `publish/` folder holds local reference copies; it is not the authoritative download source. Full instructions are in [BUILDING.md](BUILDING.md).
 
 ---
 
