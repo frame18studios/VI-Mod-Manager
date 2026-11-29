@@ -1,4 +1,4 @@
-# VI Mod Manager — v0.3
+# VI Mod Manager — v0.3 Experimental
 
 Published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3). Previous release: [v0.2](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2).
 
