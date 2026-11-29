@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace ViModManager.Core;
+
+/// <summary>What one source file will do to one destination in the target folder.</summary>
+public sealed class DeploymentPlanEntry
+{
+    public string Source { get; set; } = "";
+    public string Destination { get; set; } = "";
+
+    /// <summary>"add", "replace" or "keep".</summary>
+    public string Action { get; set; } = "add";
+
+    /// <summary>Uncompressed bytes that will be written to the destination.</summary>
+    public long BytesToWrite { get; set; }
+
+    /// <summary>Bytes of an existing destination that must be copied into a backup first.</summary>
+    public long BytesToBackup { get; set; }
+
+    /// <summary>Name of an installed package that also claims this destination, if any.</summary>
+    public string? ConflictOwner { get; set; }
+}
+
+/// <summary>
+/// A read-only description of a deployment computed before a single destination byte is touched.
+/// The same plan drives install preflight and the UI dialog so they cannot disagree.
+/// </summary>
+public sealed class DeploymentPlan
+{
+    public List<DeploymentPlanEntry> Entries { get; } = new();
+    public List<string> Blockers { get; } = new();
+    public List<string> Warnings { get; } = new();
+
+    /// <summary>Set when the package archive no longer matches its import-time hash.</summary>
+    public string? IntegrityError { get; set; }
+
+    /// <summary>Available bytes on the target volume after the planned writes and headroom.</summary>
+    public long FreeSpaceAfter { get; set; }
+
+    public long BytesToWrite => Entries.Sum(entry => entry.BytesToWrite);
+    public long BytesToBackup => Entries.Sum(entry => entry.BytesToBackup);
+    public int AddCount => Entries.Count(entry => entry.Action == "add");
+    public int ReplaceCount => Entries.Count(entry => entry.Action == "replace");
+    public int KeepCount => Entries.Count(entry => entry.Action == "keep");
+    public bool CanDeploy => Blockers.Count == 0;
+}

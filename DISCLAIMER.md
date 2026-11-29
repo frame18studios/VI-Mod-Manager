@@ -6,11 +6,11 @@ This document describes the intended scope of VI Mod Manager. It is a plain-lang
 
 ## 1. Independent, open-source GTA VI mod manager
 
-VI Mod Manager is an independent, open-source desktop mod manager intended for Grand Theft Auto VI workflows. The current `v0.2` release provides only generic package management and reversible file deployment to user-selected folders; game detection, RPF support, asset editing, mod discovery, and mod generation are future plans and are not implemented in this version.
+VI Mod Manager is an independent, open-source desktop mod manager intended for Grand Theft Auto VI folder workflows. The current build provides generic package management, opt-in direct-link package fetching, read-only executable-name hints, a pre-deploy process/writability guard, a manifest-based mod maker, and reversible file deployment to user-selected folders. RPF parsing or editing, game-file overrides, and mod discovery are not implemented.
 
 - It is **not affiliated with, connected to, endorsed by, sponsored by, authorized by, or associated with** Rockstar Games, Take-Two Interactive, any other game publisher, game developer, platform holder, mod site, or other company. It is not a Rockstar Games or Take-Two Interactive product.
 - It does not host, index, catalog, recommend, link to, or distribute third-party mods, game files, or game assets. The only bundled package is `examples/example-package-demo.zip`, an original text-and-JSON demo created for this project and covered by the repository's MIT License.
-- The current release makes no compatibility, support, or endorsement claim for Grand Theft Auto VI or any other specific product. Any future game-specific support will be described in the release notes for the version that introduces it and will remain unaffiliated with the rights holder.
+- The current release makes no compatibility, support, or endorsement claim for Grand Theft Auto VI or any other specific product. The supported folder workflow is the local Xbox build launched by an external runner: loose files only. `.rpf`/`.rpf9` containers are opaque payloads; no TOC decryption or archive rebuilding. Any game-specific support remains unaffiliated with the rights holder.
 - References to "Grand Theft Auto VI", "GTA VI", "Grand Theft Auto", and "GTA" describe the project's intended focus. Those names and related marks belong to their respective owners. The project uses no third-party logos, art, or game assets and makes no claim to any third-party mark.
 - All third-party product names, trademarks, service marks, and logos belong to their respective owners. The project name and logo are used only to identify this open-source project and do not claim any third-party mark.
 - The word "mod" in the project name reflects the intended mod-management purpose. It does not imply affiliation with, endorsement by, or authorization from any modding community or rights holder.
@@ -25,17 +25,17 @@ The application:
 - Backs up overwritten files and records SHA-256 hashes so deployment can be reversed.
 - Stores its own settings, package library, and backups in a separate data directory.
 
-The current `v0.2` release does **not**:
+The current application does **not**:
 
-- Include, download, host, or link to game files, game assets, mods, third-party mod repositories, or other third-party content.
+- Include, host, or link to game files, game assets, mods, third-party mod repositories, or other third-party content. The app downloads only a direct archive link that you paste in yourself, at your request; the project supplies no download sources.
 - Execute package code, scripts, installers, or payload content. Opening a local folder in File Explorer is a separate, user-initiated convenience action.
-- Decrypt, unpack, or modify proprietary game containers. Any future format support would cover only formats the project has the rights to handle and would not bypass DRM, license checks, anti-cheat systems, or access controls.
+- Decrypt, unpack, or modify proprietary game containers. Any format support would cover only formats the project has the rights to handle and would not bypass DRM, license checks, anti-cheat systems, or access controls.
 - Inspect, patch, or interact with a game's memory, process, network traffic, or online services.
 - Provide cheat, piracy, account, or access-control functionality.
 - Send runtime telemetry or require an online account.
 - Collect, transmit, or sell personal data.
 
-This list describes v0.2. Future game-specific features, if implemented, will be documented in the release notes for the version that introduces them and will remain subject to applicable permissions and terms.
+This list describes the current source tree. Game-specific changes, if implemented, are documented in the release notes for the version that introduces them and remain subject to applicable permissions and terms.
 
 ## 3. Third-party content and user responsibility
 
@@ -54,7 +54,7 @@ Do not use VI Mod Manager to infringe rights, bypass technical protection measur
 
 ## 4. No endorsement or compatibility claims
 
-References to file formats, folders, game titles, or generic workflows are provided for interoperability and description only. Naming a third-party title to describe project direction is descriptive use; it does not grant permission to use associated trademarks, art, lore, or content, and it does not imply endorsement, partnership, sponsorship, compatibility, or authorization by any rights holder. The project does not authorize modding, reverse engineering, or any other activity that a target product's terms may prohibit.
+References to file formats, folders, game titles, or generic workflows are provided for interoperability and description only. Naming a third-party title to describe the local folder workflow is descriptive use; it does not grant permission to use associated trademarks, art, lore, or content, and it does not imply endorsement, partnership, sponsorship, compatibility, or authorization by any rights holder. The project does not authorize modding, reverse engineering, or any other activity that a target product's terms may prohibit.
 
 ## 5. Notice and takedown
 

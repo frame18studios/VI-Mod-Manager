@@ -26,4 +26,4 @@ See [DISCLAIMER.md](DISCLAIMER.md) for the project's scope and responsible-use t
 
 ## Scope
 
-The shipped application makes no network calls at runtime, executes no package payloads, and does not request administrator privileges. Reports about path traversal, unsafe writes, backup integrity, or hash verification are especially welcome. Build-time tooling and its notices are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The shipped application makes no background network calls, executes no package payloads, and does not request administrator privileges. The only network request is an opt-in HTTPS package download started by the user from the Add mods dialog. Reports about path traversal, unsafe writes, backup integrity, or hash verification are especially welcome. Build-time tooling and its notices are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

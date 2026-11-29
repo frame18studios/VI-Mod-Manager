@@ -11,6 +11,7 @@ public sealed record ThemePresetInfo(
     string Name,
     string Tagline,
     string Accent,
+    string AccentAlt,
     string Background,
     string Surface,
     string Panel,
@@ -22,47 +23,52 @@ public static class ThemeManager
 {
     public static readonly IReadOnlyList<ThemePresetInfo> Presets = new ThemePresetInfo[]
     {
-        new("Nocturne", "Deep plum & hot pink", "#ff5ca8", "#0d0912", "#150f1c", "#1d1526", "#faf4fc", "#b4a3c0"),
-        new("Sakura Night", "Obsidian & cherry blossom", "#ff7eb6", "#0e0c10", "#17131a", "#211b25", "#fcf5f9", "#bba9b5"),
-        new("Velvet Rose", "Midnight wine & magenta", "#f43f8e", "#12080f", "#1b0d17", "#261320", "#fdf2f7", "#c49fb3"),
-        new("Cyber Orchid", "Deep indigo & neon pink", "#ec4899", "#090b16", "#101426", "#181e36", "#f4f6ff", "#9fa9cf"),
-        new("Slate", "Navy & electric cobalt", "#5b8cff", "#0b1020", "#101830", "#16213c", "#eaf0ff", "#9fb0d0"),
-        new("Copper", "Espresso & warm amber", "#ff8a3d", "#160e0b", "#20140f", "#2a1a13", "#fff2e8", "#c9a997"),
-        new("Paper", "Warm ivory light theme", "#c83b74", "#f4eff3", "#fcf9fb", "#ffffff", "#1e1720", "#6e6170"),
+        new("Aurora", "Violet core, cyan rim", "#8b5cf6", "#22d3ee", "#07080e", "#0c0e17", "#12141f", "#f4f6fc", "#98a0b8"),
+        new("Pink", "Hot pink & violet", "#ff5ca8", "#b833ff", "#120a12", "#1b1019", "#261725", "#fff5fa", "#c9a9bd"),
+        new("Ember", "Charcoal & molten amber", "#ff8a3d", "#ff3d6e", "#120d0b", "#1a1310", "#231a15", "#fff3ea", "#c2a795"),
+        new("Tide", "Deep sea & electric aqua", "#22d3ee", "#6366f1", "#06101a", "#0b1826", "#122233", "#eefaff", "#93b3c9"),
+        new("Verdant", "Forest & lime", "#34d399", "#a3e635", "#07110d", "#0c1913", "#12241a", "#f0fdf6", "#95b8a6"),
+        new("Rosewood", "Muted wine & blush", "#f43f5e", "#fb923c", "#120a0d", "#1a1015", "#24161d", "#fdf2f5", "#c2a2ae"),
+        new("Paper", "Warm ivory light theme", "#c83b74", "#7c3aed", "#f2eef1", "#fbf8fa", "#ffffff", "#1e1720", "#6e6170"),
     };
 
     public static readonly string[] CornerStyles = { "Sharp", "Balanced", "Rounded", "Soft" };
+    public static readonly string[] Densities = { "Comfortable", "Compact" };
 
     private static byte Alpha(double alpha) => (byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255);
 
     public static void Apply(AppSettings settings)
     {
-        Color background = Parse(settings.Background, "#0d0912");
-        Color surface = Parse(settings.Surface, "#150f1c");
-        Color panel = Parse(settings.Panel, "#1d1526");
-        Color text = Parse(settings.Text, "#faf4fc");
-        Color muted = Parse(settings.Muted, "#b4a3c0");
+        Color background = Parse(settings.Background, "#120a12");
+        Color surface = Parse(settings.Surface, "#1b1019");
+        Color panel = Parse(settings.Panel, "#261725");
+        Color text = Parse(settings.Text, "#fff5fa");
+        Color muted = Parse(settings.Muted, "#c9a9bd");
         Color accent = Parse(settings.Accent, "#ff5ca8");
+        Color accentAlt = Parse(settings.Accent2, "#b833ff");
         Color danger = Parse("#ff6b8b", "#ff6b8b");
-        Color good = Parse("#6ce5a8", "#6ce5a8");
-        Color warn = Parse("#ffb86c", "#ffb86c");
+        Color good = Parse("#4ade80", "#4ade80");
+        Color warn = Parse("#fbbf24", "#fbbf24");
 
         bool light = Luminance(background) > 0.55;
 
         Set("BgBrush", background);
         Set("SurfaceBrush", surface);
         Set("PanelBrush", panel);
+        Set("LogoContainerBrush", Mix(panel, accent, light ? 0.16 : 0.34));
         Set("PanelHoverBrush", Mix(panel, accent, light ? 0.08 : 0.14));
         Set("FieldBrush", light ? Mix(surface, Colors.Black, 0.04) : Mix(surface, Colors.Black, 0.24));
-        Set("InsetBrush", light ? Mix(background, Colors.Black, 0.05) : Mix(background, Colors.Black, 0.28));
+        Set("InsetBrush", light ? Mix(background, Colors.Black, 0.05) : Mix(background, Colors.Black, 0.30));
         Set("TextBrush", text);
         Set("MutedBrush", Mix(muted, background, 0.05));
         Set("AccentBrush", accent);
+        Set("Accent2Brush", accentAlt);
         Set("AccentHoverBrush", Mix(accent, Colors.White, 0.18));
         Set("AccentPressedBrush", Mix(accent, Colors.Black, 0.20));
         Set("AccentSoftBrush", accent, light ? 0.13 : 0.17);
-        Set("AccentSofterBrush", accent, light ? 0.06 : 0.08);
+        Set("AccentSofterBrush", accent, light ? 0.06 : 0.09);
         Set("AccentLineBrush", accent, 0.42);
+        Set("AccentGlowBrush", accentAlt, light ? 0.10 : 0.16);
         Set("OnAccentBrush", Luminance(accent) > 0.72 ? Colors.Black : Colors.White);
         Set("LineBrush", text, light ? 0.10 : 0.09);
         Set("LineStrongBrush", text, light ? 0.22 : 0.20);
@@ -83,21 +89,25 @@ public static class ThemeManager
                 EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
                 GradientStops = new GradientStops
                 {
-                    new GradientStop(Mix(panel, accent, light ? 0.09 : 0.16), 0),
-                    new GradientStop(Mix(panel, surface, 0.5), 1),
+                    new GradientStop(Mix(panel, accent, light ? 0.12 : 0.20), 0),
+                    new GradientStop(Mix(panel, surface, 0.55), 0.55),
+                    new GradientStop(Mix(panel, accentAlt, light ? 0.08 : 0.12), 1),
                 },
             };
 
-            app.Resources["AccentGradientBrush"] = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-                GradientStops = new GradientStops
+            app.Resources["AccentGradientBrush"] = settings.AccentGradient
+                ? new LinearGradientBrush
                 {
-                    new GradientStop(Mix(accent, Colors.White, 0.18), 0),
-                    new GradientStop(Mix(accent, Color.Parse("#b833ff"), 0.22), 1),
-                },
-            };
+                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                    EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+                    GradientStops = new GradientStops
+                    {
+                        new GradientStop(accent, 0),
+                        new GradientStop(Mix(accent, accentAlt, 0.55), 0.55),
+                        new GradientStop(accentAlt, 1),
+                    },
+                }
+                : new SolidColorBrush(accent);
 
             app.Resources["BaseFontSize"] = 13d;
 
@@ -122,6 +132,7 @@ public static class ThemeManager
     {
         settings.ThemePreset = preset.Name;
         settings.Accent = preset.Accent;
+        settings.Accent2 = preset.AccentAlt;
         settings.Background = preset.Background;
         settings.Surface = preset.Surface;
         settings.Panel = preset.Panel;

@@ -23,7 +23,7 @@ The release ships exactly two standalone EXEs: a self-contained portable build a
 
 > **Important:** Keep `<PublishTrimmed>false</PublishTrimmed>` enabled. Avalonia XAML discovery relies on reflection, so trimming can break UI controls. The project also excludes the Git commit hash from assembly metadata so rebuilds with the same SDK are reproducible across commits and tags.
 
-### Portable build (self-contained, ~45 MB EXE)
+### Portable build (self-contained, ~46 MB EXE)
 
 Includes the .NET 10 runtime so end users need no prerequisites:
 
@@ -35,7 +35,7 @@ dotnet publish src/ViModManager.csproj -c Release -r win-x64 `
   -o "$env:TEMP/vimm-publish/portable"
 ```
 
-### Light build (framework-dependent, ~25 MB EXE)
+### Light build (framework-dependent, ~26 MB EXE)
 
 Smaller download for systems with the .NET 10 Desktop Runtime installed:
 
@@ -49,7 +49,7 @@ dotnet publish src/ViModManager.csproj -c Release -r win-x64 `
 
 ### Stage the flat release folder
 
-CI stages only the two EXEs and the checksum file in a flat `publish/` folder. The committed `publish/` folder holds reference copies of the v0.2 EXEs (and may hold local data created by running them); it is not the authoritative download source. A tagged release rebuilds from source and uploads the authoritative assets. Verify each download against the checksum file shipped with it.
+CI stages only the two EXEs and the checksum file in a flat `publish/` folder. The committed `publish/` folder holds reference copies of the v0.3 EXEs (and may hold local data created by running them); it is not the authoritative download source. A tagged release rebuilds from source and uploads the authoritative assets. Verify each download against the checksum file shipped with it.
 
 ```powershell
 New-Item -ItemType Directory -Force publish | Out-Null
@@ -76,7 +76,7 @@ The GitHub Actions workflow in `.github/workflows/windows-exe.yml`:
 5. Uploads the two EXEs and the checksum file as build artifacts.
 6. On a `v*` tag, creates a GitHub release with those files and the contents of `RELEASE_NOTES.md`.
 
-`bin/` and `obj/` are generated build caches and are ignored by Git. The three files in `publish/` are committed v0.2 reference copies. The release workflow builds fresh EXEs from source and uploads those assets; it does not push generated binaries back to the branch.
+`bin/` and `obj/` are generated build caches and are ignored by Git. The three files in `publish/` are committed v0.3 reference copies. The release workflow builds fresh EXEs from source and uploads those assets; it does not push generated binaries back to the branch.
 
 Release assets must contain only the two built EXEs and the checksum file. Do not add game files, mods, third-party assets, or user packages to a release.
 
@@ -101,9 +101,10 @@ src/
   Core/                   Deployment engine, manifest parser, path safety, package reader, JSON store, data-root lock
   Models/                 Settings, package records, config schema, profiles, history
   Views/                  Main window shell, vector icons, shared UI factory, dialogs
-  Views/Pages/            Dashboard, Library, Load Order, Profiles, Target, History, Settings
+  Views/Pages/            Overview, Library, Load Order, Profiles, Target, History, Settings hub
+  Views/CommandPalette.cs   Ctrl+K quick switcher over pages, packages and actions
   Views/ColorWheelControl.cs  Circular palette-token color selector
-  App.axaml               Resource tokens and default Nocturne palette
+  App.axaml               Resource tokens and default Pink palette
   App.axaml.cs            Application startup
   AppServices.cs          Runtime paths and JSON stores
   Program.cs              Desktop entry point
@@ -118,7 +119,7 @@ tests/
 examples/                 Harmless text/JSON demo package (example-package-demo.zip)
 docs/                     Manifest and package-format documentation
 .github/workflows/        Windows EXE build and release workflow
-publish/                  v0.2 reference copies: ViModManager.exe, ViModManager-light.exe, SHA256SUMS.txt
+publish/                  rebuilt v0.3 local reference copies: ViModManager.exe, ViModManager-light.exe, SHA256SUMS.txt
 THIRD-PARTY-NOTICES.md    Dependency versions and upstream license references
 ```
 

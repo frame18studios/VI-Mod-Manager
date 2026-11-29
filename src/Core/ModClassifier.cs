@@ -14,6 +14,25 @@ public static class ModClassifier
 {
     public static readonly string[] AllKinds = { "All", "Texture", "Model", "Script", "Audio", "Archive", "Config", "Other" };
 
+    // Containers are opaque payloads here. Only the manager's own ZIP package (or an imported
+    // 7z/RAR unpacked on import) is ever opened, so an "Extract" action on one of these entries
+    // would falsely imply that the app can list or read the container itself.
+    private static readonly string[] OpaqueContainerExtensions =
+        { ".rpf", ".rpf9", ".pak", ".zip", ".7z", ".rar", ".oiv", ".tar", ".gz" };
+
+    public static bool IsContainer(string path)
+    {
+        string extension = Path.GetExtension(path);
+        return extension.Length > 0
+            && OpaqueContainerExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether the Assets page may offer to save an entry out of the manager's own package.
+    /// Container payloads are whole-file replacements only; their contents are never listed.
+    /// </summary>
+    public static bool CanExtractEntry(string destination) => !IsContainer(destination);
+
     private static readonly (string Kind, string[] Extensions)[]
         Rules =
         {

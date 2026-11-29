@@ -8,9 +8,9 @@
     <AssemblyName>ViModManager</AssemblyName>
     <RootNamespace>ViModManager</RootNamespace>
     <Product>VI Mod Manager</Product>
-    <Version>0.2.0</Version>
-    <FileVersion>0.2.0.0</FileVersion>
-    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <Version>0.3</Version>
+    <FileVersion>0.3.0.0</FileVersion>
+    <AssemblyVersion>0.3.0.0</AssemblyVersion>
 
     <Description>General-purpose local package library and reversible file-deployment workbench.</Description>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
@@ -39,6 +39,7 @@
     <PackageReference Include="Avalonia" Version="11.3.23" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>
 
 </Project>

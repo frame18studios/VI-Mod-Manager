@@ -12,15 +12,7 @@ public partial class MainWindow
     {
         var root = Ui.VStack(18);
 
-        var intro = Ui.VStack(14);
-        intro.Children.Add(Ui.Kicker("WORKSPACE SNAPSHOTS"));
-        intro.Children.Add(Ui.Display("Save and switch setups cleanly."));
-        intro.Children.Add(Ui.Muted(
-            "Profiles record which packages are enabled and every configuration value you have set. Switch setups in one click without re-importing anything.",
-            true));
-        root.Children.Add(Ui.Panel(intro, "panel-accent"));
-
-        var (card, body) = SectionCard("Create snapshot", "Save your current enabled flags and values as a reusable profile.");
+        var (card, body) = SectionCard("Create snapshot");
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _profileName = Ui.Field("Profile name (e.g. Default, Minimal, Testing)");
         row.Children.Add(_profileName);
@@ -34,13 +26,6 @@ public partial class MainWindow
         body.Children.Add(Ui.Rule(6, 4));
         body.Children.Add(_profilesPanel);
         root.Children.Add(card);
-
-        var noteBody = Ui.VStack(10);
-        noteBody.Children.Add(Ui.SectionHeader("How profiles behave", "Instant state & config sync"));
-        noteBody.Children.Add(Ui.Muted(
-            "Applying a profile restores enabled flags and saved values immediately. If a target folder is configured, any already-deployed packages "
-            + "also have their config files rewritten. Copied payload files are untouched until you deploy or unload.", true));
-        root.Children.Add(Ui.Panel(noteBody, "panel-soft"));
 
         return PageScroller(root);
     }

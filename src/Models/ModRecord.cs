@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using ViModManager.Core;
 
 namespace ViModManager.Models;
 
@@ -27,6 +28,9 @@ public sealed class ModRecord
 
     /// <summary>Auto-detected source/destination pairs for manifest-less packages.</summary>
     public List<AutoFile> AutoFiles { get; set; } = new();
+
+    /// <summary>Inert dependency/version declarations read from the manifest, never executed.</summary>
+    public List<PackageRequirement> Requirements { get; set; } = new();
 
     public Dictionary<string, string> Config { get; set; } = new();
     public List<InstalledFile> InstalledFiles { get; set; } = new();

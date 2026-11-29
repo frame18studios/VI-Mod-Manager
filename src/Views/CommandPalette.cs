@@ -1,0 +1,273 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+
+namespace ViModManager.Views;
+
+/// <summary>Modal quick-switcher over pages and packages (Ctrl+K).</summary>
+public partial class MainWindow
+{
+    private sealed record PaletteItem(string Title, string Subtitle, string Icon, Action Invoke);
+
+    private bool _paletteOpen;
+
+    private async Task ShowCommandPaletteAsync()
+    {
+        if (_paletteOpen)
+        {
+            return;
+        }
+
+        _paletteOpen = true;
+        try
+        {
+            var items = new List<PaletteItem>();
+            for (int index = 0; index < Sections.Length; index++)
+            {
+                int target = index;
+                items.Add(new PaletteItem(
+                    Sections[index].Title,
+                    Sections[index].Group + " · " + Sections[index].Subtitle,
+                    Sections[index].Icon,
+                    () => Go(target)));
+            }
+
+            foreach (var mod in _viewModel.Mods)
+            {
+                var captured = mod;
+                items.Add(new PaletteItem(
+                    mod.Name,
+                    $"Package · {mod.Kind} · {(mod.Enabled ? "Enabled" : "Disabled")} · {(mod.Installed ? "Deployed" : "Not deployed")}",
+                    Icons.Library,
+                    () => SelectMod(captured.Id)));
+            }
+
+            items.Add(new PaletteItem("Add mods", "Import files, fetch a link, or build a package", Icons.Import,
+                () => _ = ShowAddModsAsync()));
+            items.Add(new PaletteItem("Import folder", "Pack an unpacked folder", Icons.Import,
+                () => _ = ImportFolderAsync()));
+            items.Add(new PaletteItem("Deploy all enabled", "Copy every enabled package into the target", Icons.Deploy,
+                () => _ = LoadAllAsync()));
+            items.Add(new PaletteItem("Unload all", "Restore every backed-up file", Icons.Warning,
+                () => _ = UnloadAllAsync()));
+            items.Add(new PaletteItem("Scan conflicts", "Find shared destinations in the load order", Icons.Warning,
+                () => _ = ShowConflictsAsync()));
+            items.Add(new PaletteItem("Toggle density", "Compact or comfortable spacing", Icons.Customization,
+                ToggleDensity));
+            items.Add(new PaletteItem("Target folder", "Set or inspect the deployment folder", Icons.FolderOpen,
+                () => Go(4)));
+            items.Add(new PaletteItem("Appearance", "Theme, colour, corner style, density", Icons.Palette,
+                () => Go(6)));
+
+            var dialog = new Window
+            {
+                Title = "Jump to",
+                Width = 620,
+                Height = 470,
+                CanResize = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ShowInTaskbar = false,
+                Background = Brushes.Transparent,
+                TransparencyLevelHint = new[] { WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur },
+                SystemDecorations = SystemDecorations.None,
+            };
+
+            var query = new TextBox
+            {
+                Watermark = "Type a page, package or action…",
+                FontSize = 14,
+                MinHeight = 44,
+                Margin = new Thickness(0, 0, 0, 10),
+            };
+
+            var list = Ui.VStack(3);
+            var scroller = new ScrollViewer
+            {
+                Content = list,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = 330,
+            };
+
+            var empty = Ui.Muted("Nothing matches that search.", true, 12);
+
+            var rows = new List<(PaletteItem Item, Border Row)>();
+            int selected = 0;
+
+            void Highlight()
+            {
+                for (int index = 0; index < rows.Count; index++)
+                {
+                    var row = rows[index].Row;
+                    bool active = index == selected;
+                    if (active && !row.Classes.Contains("highlight"))
+                    {
+                        row.Classes.Add("highlight");
+                    }
+                    else if (!active && row.Classes.Contains("highlight"))
+                    {
+                        row.Classes.Remove("highlight");
+                    }
+                }
+            }
+
+            void Rebuild()
+            {
+                string text = query.Text?.Trim() ?? "";
+                list.Children.Clear();
+                rows.Clear();
+
+                var matches = items
+                    .Where(item => text.Length == 0
+                        || item.Title.Contains(text, StringComparison.OrdinalIgnoreCase)
+                        || item.Subtitle.Contains(text, StringComparison.OrdinalIgnoreCase))
+                    .Take(40)
+                    .ToList();
+
+                foreach (var item in matches)
+                {
+                    var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+                    var icon = Icons.Vector(item.Icon, 15, Ui.Brush("MutedBrush"));
+                    icon.Margin = new Thickness(0, 0, 12, 0);
+                    content.Children.Add(icon);
+
+                    var text2 = Ui.VStack(1);
+                    text2.Children.Add(Ui.Text(item.Title, null, false, 13, FontWeight.SemiBold));
+                    text2.Children.Add(Ui.Muted(item.Subtitle, true, 10.5));
+                    Grid.SetColumn(text2, 1);
+                    content.Children.Add(text2);
+
+                    var row = new Border
+                    {
+                        Child = content,
+                        Padding = new Thickness(12, 9),
+                        CornerRadius = new CornerRadius(10),
+                        Cursor = new Cursor(StandardCursorType.Hand),
+                    };
+                    row.Classes.Add("palette-row");
+
+                    var captured = item;
+                    row.PointerPressed += (_, args) =>
+                    {
+                        if (!args.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
+                        {
+                            return;
+                        }
+
+                        dialog.Close();
+                        captured.Invoke();
+                    };
+
+                    list.Children.Add(row);
+                    rows.Add((item, row));
+                }
+
+                if (matches.Count == 0)
+                {
+                    list.Children.Add(empty);
+                }
+
+                selected = 0;
+                Highlight();
+            }
+
+            void Move(int delta)
+            {
+                if (rows.Count == 0)
+                {
+                    return;
+                }
+
+                selected = (selected + delta + rows.Count) % rows.Count;
+                Highlight();
+                var target = rows[selected].Row;
+                target.BringIntoView();
+            }
+
+            void Activate()
+            {
+                if (rows.Count == 0)
+                {
+                    return;
+                }
+
+                var item = rows[Math.Clamp(selected, 0, rows.Count - 1)].Item;
+                dialog.Close();
+                item.Invoke();
+            }
+
+            query.TextChanged += (_, _) => Rebuild();
+            query.KeyDown += (_, args) =>
+            {
+                switch (args.Key)
+                {
+                    case Key.Down:
+                        args.Handled = true;
+                        Move(1);
+                        break;
+                    case Key.Up:
+                        args.Handled = true;
+                        Move(-1);
+                        break;
+                    case Key.Enter:
+                        args.Handled = true;
+                        Activate();
+                        break;
+                    case Key.Escape:
+                        args.Handled = true;
+                        dialog.Close();
+                        break;
+                }
+            };
+
+            var header = Ui.HStack(8);
+            header.Children.Add(Ui.Kicker("COMMAND PALETTE"));
+            var hint = Ui.Muted("· Enter to open · Esc to close", false, 10.5);
+            hint.VerticalAlignment = VerticalAlignment.Center;
+            header.Children.Add(hint);
+
+            var body = Ui.VStack(0);
+            body.Children.Add(header);
+            body.Children.Add(query);
+            body.Children.Add(scroller);
+
+            var shell = new Border
+            {
+                Child = body,
+                Padding = new Thickness(16),
+                CornerRadius = new CornerRadius(18),
+                Background = Ui.Brush("PanelBrush"),
+                BorderBrush = Ui.Brush("AccentLineBrush"),
+                BorderThickness = new Thickness(1),
+                BoxShadow = new BoxShadows(new BoxShadow
+                {
+                    OffsetX = 0,
+                    OffsetY = 30,
+                    Blur = 80,
+                    Spread = 0,
+                    Color = Color.Parse("#88000000"),
+                }),
+                Margin = new Thickness(10),
+            };
+            dialog.Content = shell;
+
+            dialog.Opened += (_, _) =>
+            {
+                Rebuild();
+                query.Focus();
+            };
+
+            await dialog.ShowDialog(this);
+        }
+        finally
+        {
+            _paletteOpen = false;
+        }
+    }
+}

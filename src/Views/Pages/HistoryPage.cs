@@ -11,16 +11,8 @@ public partial class MainWindow
     {
         var root = Ui.VStack(18);
 
-        var intro = Ui.VStack(14);
-        intro.Children.Add(Ui.Kicker("AUDIT TRAIL"));
-        intro.Children.Add(Ui.Display("Every action, in sequence."));
-        intro.Children.Add(Ui.Muted(
-            "A local chronological log of package imports, deployments, configuration changes, and profile switches (newest first, up to 500 entries).",
-            true));
-        root.Children.Add(Ui.Panel(intro, "panel-accent"));
-
         var body = Ui.VStack(12);
-        body.Children.Add(Ui.SectionHeader("Activity log", "Filter or clear local history"));
+        body.Children.Add(Ui.SectionHeader("Activity log"));
 
         var controls = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _historySearch = Ui.Search("Filter by action, package name, or detail…", _ => RefreshHistory());

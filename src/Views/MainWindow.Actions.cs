@@ -27,7 +27,13 @@ public partial class MainWindow
                     {
                         "*.zip", "*.png", "*.jpg", "*.jpeg", "*.dds", "*.tga",
                         "*.fbx", "*.obj", "*.glb", "*.dll", "*.lua", "*.json", "*.ini", "*.bin",
+                        "*.pak", "*.rpf", "*.ytd", "*.ydd", "*.yft", "*.ymap", "*.meta", "*.xml",
+                        "*.7z", "*.rar",
                     },
+                },
+                new FilePickerFileType("OpenIV packages")
+                {
+                    Patterns = new[] { "*.oiv" },
                 },
                 new FilePickerFileType("ZIP packages") { Patterns = new[] { "*.zip" } },
                 new FilePickerFileType("All files") { Patterns = new[] { "*" } },
@@ -63,18 +69,72 @@ public partial class MainWindow
         int imported = 0;
         ModRecord? last = null;
         var errors = new List<string>();
+        var notes = new List<string>();
         BeginBusy(paths.Count == 1 ? "Importing package…" : $"Importing {paths.Count} items…");
         try
         {
             for (int index = 0; index < paths.Count; index++)
             {
                 string path = paths[index];
-                _busyText.Text = $"Importing {index + 1}/{paths.Count}: {Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar))}";
+                string display = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+                _busyText.Text = $"Importing {index + 1}/{paths.Count}: {display}";
+
+                if (OivPackage.IsOiv(path))
+                {
+                    OivTranslation translation;
+                    try
+                    {
+                        translation = await Task.Run(() => OivPackage.Translate(path));
+                    }
+                    catch (Exception exception)
+                    {
+                        errors.Add($"{display}: {exception.Message}");
+                        continue;
+                    }
+
+                    if (translation.Refusals.Count > 0)
+                    {
+                        string refused = string.Join(" ", translation.Refusals.Take(4));
+                        if (translation.Refusals.Count > 4)
+                        {
+                            refused += $" (+{translation.Refusals.Count - 4} more)";
+                        }
+
+                        string skipNote = $"{display}: skipped {refused}. Archive/text editing is never executed.";
+                        if (!translation.HasLooseFiles)
+                        {
+                            errors.Add(skipNote);
+                            continue;
+                        }
+
+                        notes.Add(skipNote + $" Importing the {translation.Files.Count} loose file(s) only.");
+                    }
+                    else if (!translation.HasLooseFiles)
+                    {
+                        errors.Add($"{display}: the OpenIV package has no loose files to import.");
+                        continue;
+                    }
+                }
+
                 try
                 {
                     var (record, _) = await _viewModel.ImportAsync(path);
                     last = record;
                     imported++;
+
+                    if (!Settings.EnableNewMods)
+                    {
+                        _viewModel.Toggle(record, false);
+                    }
+
+                    if (Settings.AutoVerifyImport)
+                    {
+                        PackageVerification verification = await _viewModel.VerifyAsync(record);
+                        if (!verification.Matches)
+                        {
+                            errors.Add($"{display}: {verification.Message}");
+                        }
+                    }
                 }
                 catch (Exception exception)
                 {
@@ -95,17 +155,22 @@ public partial class MainWindow
         }
 
         string message = $"Imported {imported} item(s).";
+        if (notes.Count > 0)
+        {
+            message += "\n\nNotes:\n" + string.Join("\n", notes.Take(8));
+        }
+
         if (errors.Count > 0)
         {
             message += "\n\nFailed:\n" + string.Join("\n", errors.Take(8));
         }
 
-        if (imported > 0)
-        {
-            message += "\n\nOpen a package in the library to tune its variables or check its files.";
-        }
-
-        await Dialogs.Info(this, errors.Count == 0 ? "Import complete" : "Import finished with problems", message);
+        string title = errors.Count > 0
+            ? "Import finished with problems"
+            : notes.Count > 0
+                ? "Import complete with notes"
+                : "Import complete";
+        await Dialogs.Info(this, title, message);
     }
 
     private async Task<string?> TargetDirOrWarnAsync(bool warn = true)
@@ -116,7 +181,7 @@ public partial class MainWindow
             if (warn)
             {
                 await Dialogs.Info(this, "Target folder required",
-                    "Choose a target folder first.\n\nVariables can still be edited without one — they are saved with the package and written later.");
+                    "Choose a target folder first. Variables can still be edited without one.");
                 Go(4);
             }
 
@@ -129,6 +194,18 @@ public partial class MainWindow
             {
                 await Dialogs.Info(this, "Target folder missing",
                     $"The saved target folder does not exist:\n{path}\n\nPick it again before deploying.");
+                Go(4);
+            }
+
+            return null;
+        }
+
+        TargetGuardResult guard = TargetGuard.Check(path);
+        if (!guard.Allowed)
+        {
+            if (warn)
+            {
+                await Dialogs.Info(this, "Target folder unavailable", guard.Message);
                 Go(4);
             }
 
@@ -152,6 +229,15 @@ public partial class MainWindow
             return;
         }
 
+        if (!mod.Installed)
+        {
+            DeploymentPlan plan = _viewModel.BuildPlan(mod, targetDir);
+            if (!await Dialogs.DeployPlan(this, $"Deploy {mod.Name}", plan))
+            {
+                return;
+            }
+        }
+
         BeginBusy($"Deploying {mod.Name}…");
         try
         {
@@ -173,12 +259,59 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// True only when a deployed package can actually change a config file. An installed
+    /// auto-deploy package has no manifest, so LoadMod would report success without writing
+    /// anything; it must not keep "Nothing to deploy" from being shown.
+    /// </summary>
+    private bool HasConfigDestination(ModRecord mod)
+    {
+        if (!mod.Installed || !mod.Enabled)
+        {
+            return false;
+        }
+
+        var manifest = _viewModel.ManifestFor(mod);
+        return manifest is not null && ModConfig.ConfigDestination(manifest) is not null;
+    }
+
     private async Task LoadAllAsync()
     {
         string? targetDir = await TargetDirOrWarnAsync();
         if (targetDir is null)
         {
             return;
+        }
+
+        var plans = _viewModel.BuildPlanAll(targetDir);
+        bool configSyncOnly = _viewModel.Mods.Any(HasConfigDestination);
+        if (plans.Count == 0 && !configSyncOnly)
+        {
+            await Dialogs.Info(this, "Nothing to deploy", "No enabled packages with deployable files were found.");
+            return;
+        }
+
+        if (plans.Count > 0)
+        {
+            var combined = new DeploymentPlan();
+            foreach (var (candidate, candidatePlan) in plans)
+            {
+                if (!candidatePlan.CanDeploy)
+                {
+                    combined.Warnings.Add($"{candidate.Name} will be skipped: {string.Join(" ", candidatePlan.Blockers)}");
+                    continue;
+                }
+
+                combined.Entries.AddRange(candidatePlan.Entries);
+                combined.Warnings.AddRange(candidatePlan.Warnings);
+                combined.IntegrityError ??= candidatePlan.IntegrityError;
+            }
+
+            combined.Warnings.Add("Totals are per package; later packages may add backups for earlier packages' files.");
+            if (!await Dialogs.DeployPlan(this, "Deploy enabled packages", combined))
+            {
+                return;
+            }
         }
 
         BeginBusy("Deploying enabled packages…");
@@ -306,11 +439,14 @@ public partial class MainWindow
             return;
         }
 
-        bool confirmed = await Dialogs.Confirm(this, "Unload mod",
-            "Unload this mod and restore the files it backed up?", "Unload");
-        if (!confirmed)
+        if (Settings.ConfirmUnload)
         {
-            return;
+            bool confirmed = await Dialogs.Confirm(this, "Unload mod",
+                "Unload this mod and restore the files it backed up?", "Unload");
+            if (!confirmed)
+            {
+                return;
+            }
         }
 
         BeginBusy($"Unloading {mod.Name}…");
@@ -332,11 +468,14 @@ public partial class MainWindow
 
     private async Task RemoveAsync(ModRecord mod)
     {
-        bool confirmed = await Dialogs.Confirm(this, "Remove mod",
-            "Remove this package from the library?\n\nUnload it first if it is currently deployed.", "Remove", true);
-        if (!confirmed)
+        if (Settings.ConfirmDelete)
         {
-            return;
+            bool confirmed = await Dialogs.Confirm(this, "Remove mod",
+                "Remove this package from the library?\n\nUnload it first if it is currently deployed.", "Remove", true);
+            if (!confirmed)
+            {
+                return;
+            }
         }
 
         try
@@ -379,8 +518,7 @@ public partial class MainWindow
         }
 
         RefreshAll();
-        await Dialogs.Info(this, "Variables saved",
-            "Values are stored with this mod and written to the target folder whenever it is loaded.");
+        await Dialogs.Info(this, "Variables saved", "Values are stored with this mod.");
     }
 
     private async Task ResetVariablesAsync(ModRecord mod)
@@ -431,12 +569,17 @@ public partial class MainWindow
         var conflicts = _viewModel.Conflicts();
         if (conflicts.Count == 0)
         {
-            await Dialogs.Info(this, "Conflict scan", "No manifest destination conflicts found.");
+            await Dialogs.Info(this, "Conflict scan", "No destination conflicts found.");
             return;
         }
 
         string text = string.Join("\n\n", conflicts.Take(15)
-            .Select(conflict => $"{conflict.Destination}\n  {conflict.First} ↔ {conflict.Second}"));
+            .Select(conflict =>
+            {
+                string winner = ConflictResolver.WinnerName(conflict, _viewModel.Mods);
+                string loser = ConflictResolver.LoserName(conflict, _viewModel.Mods);
+                return $"{conflict.Destination}\n  {loser} → {winner}";
+            }));
         await Dialogs.Info(this, "Conflict scan", text);
     }
 
@@ -567,5 +710,34 @@ public partial class MainWindow
             FileName = path,
             UseShellExecute = true,
         });
+    }
+
+    /// <summary>Opens Explorer with the file or folder selected, falling back to its parent folder.</summary>
+    private static void RevealInExplorer(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{path}\"",
+                    UseShellExecute = true,
+                });
+                return;
+            }
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // Fall through to opening the parent folder.
+        }
+
+        OpenFolderInExplorer(Directory.Exists(path) ? path : Path.GetDirectoryName(path) ?? "");
     }
 }

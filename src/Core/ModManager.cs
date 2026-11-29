@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,7 +26,17 @@ public sealed class LoadSummary
     public List<(string Name, string Why)> Failed { get; } = new();
 }
 
-public sealed record Conflict(string Destination, string First, string Second);
+/// <summary>
+/// An overlap between two package destinations. IDs are the primary identity so duplicate display
+/// names and renames cannot make the UI point at the wrong package; names remain as a readable
+/// fallback for records that predate IDs.
+/// </summary>
+public sealed record Conflict(
+    string Destination,
+    string First,
+    string Second,
+    string FirstId = "",
+    string SecondId = "");
 
 public sealed class ModManager
 {
@@ -41,6 +52,35 @@ public sealed class ModManager
     public string ModsDir { get; }
     public string BackupsDir { get; }
     public PackageCache Cache { get; } = new();
+
+    /// <summary>
+    /// Returns available bytes on the volume that contains a target path. Replaceable in tests so
+    /// a full disk can be simulated without filling a real drive.
+    /// </summary>
+    public Func<string, long> FreeSpaceProbe { get; set; } = DefaultFreeSpaceProbe;
+
+    /// <summary>
+    /// Returns executable paths for a pre-deploy process guard. Replaceable in tests; production
+    /// uses the local process list and never signals a process.
+    /// </summary>
+    public Func<IReadOnlyList<string>>? RunningProcessProbe { get; set; }
+
+    /// <summary>Headroom kept free beyond the bytes a deployment expects to consume.</summary>
+    public const long FreeSpaceHeadroomBytes = 64L * 1024 * 1024;
+
+    private static long DefaultFreeSpaceProbe(string path)
+    {
+        try
+        {
+            string root = Path.GetPathRoot(Path.GetFullPath(path)) ?? path;
+            return new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            // An unmeasurable volume should not block a deploy by itself; other checks still run.
+            return long.MaxValue;
+        }
+    }
 
     /// <summary>
     /// Set when a previously interrupted operation could not be resolved automatically. The UI
@@ -209,6 +249,7 @@ public sealed class ModManager
             }
 
             _journal.Delete();
+            PruneBackupBlobs();
             RecoveryWarning = null;
             if (!string.IsNullOrWhiteSpace(journal.ModName))
             {
@@ -275,7 +316,12 @@ public sealed class ModManager
     {
         if (journal.Phase == DeploymentJournal.PreparePhase)
         {
-            var (_, failures) = RestoreUninstallSteps(journal.Steps, journal.TargetDir, strict: true);
+            // Shadowed steps record paths owned by a later package. They were deliberately not
+            // restored and must stay that way during crash recovery as well.
+            var active = journal.Steps
+                .Where(step => !string.Equals(step.Kind, "shadowed", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var (_, failures) = RestoreUninstallSteps(active, journal.TargetDir, strict: true);
             if (failures.Count > 0)
             {
                 throw new InvalidOperationException(string.Join(" ", failures));
@@ -288,6 +334,7 @@ public sealed class ModManager
             return;
         }
 
+        ApplyRebases(journal.Rebases);
         mod.Installed = false;
         mod.InstalledFiles = new List<InstalledFile>();
         mod.InstallId = null;
@@ -359,6 +406,30 @@ public sealed class ModManager
         using var operation = EnterOperation();
         EnsureRecovered();
 
+        // 7z and RAR cannot be read by the ZIP layer, so they are unpacked once into a temp folder
+        // named after the original file, which keeps the chosen mod name.
+        if (File.Exists(packagePath)
+            && !Packages.IsZip(packagePath)
+            && Archives.Detect(packagePath) is ArchiveKind.SevenZip or ArchiveKind.Rar)
+        {
+            string parent = Path.Combine(Path.GetTempPath(), "vimm-unpack-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string folder = Path.Combine(parent, Path.GetFileNameWithoutExtension(packagePath));
+                Archives.ExtractTo(packagePath, folder);
+                return ImportCore(folder);
+            }
+            finally
+            {
+                TryDeleteDirectory(parent);
+            }
+        }
+
+        return ImportCore(packagePath);
+    }
+
+    private (ModRecord Record, PackageContents Info) ImportCore(string packagePath)
+    {
         if (string.IsNullOrWhiteSpace(packagePath))
         {
             throw new PackageException("Choose a package file or folder first.");
@@ -370,7 +441,12 @@ public sealed class ModManager
             throw new PackageException("Package file or folder not found.");
         }
 
-        bool zip = !folder && Packages.IsZip(packagePath);
+        // OpenIV packages are inert data. Translate the declarative loose adds only; archive,
+        // text and script commands are reported, never executed or partially reconstructed.
+        OivTranslation? oiv = !folder && OivPackage.IsOiv(packagePath)
+            ? OivPackage.Translate(packagePath)
+            : null;
+        bool zip = !folder && (oiv is not null || Packages.IsZip(packagePath));
         var info = new PackageContents();
         JsonObject? manifest = null;
 
@@ -393,6 +469,11 @@ public sealed class ModManager
                 info.Manifest = manifest;
             }
         }
+        else if (oiv is not null)
+        {
+            info = Packages.Inspect(packagePath);
+            manifest = info.Manifest;
+        }
         else if (zip)
         {
             info = Packages.Inspect(packagePath);
@@ -400,6 +481,13 @@ public sealed class ModManager
         }
         else
         {
+            string extension = Path.GetExtension(packagePath).ToLowerInvariant();
+            if (extension is ".7z" or ".rar")
+            {
+                throw new PackageException(
+                    "That archive could not be read. It may be password-protected, damaged or split across volumes.");
+            }
+
             // A single loose file is a valid one-file package: texture, model, script, archive — anything.
             info.Entries.Add(Path.GetFileName(packagePath));
         }
@@ -407,7 +495,20 @@ public sealed class ModManager
         // Validate the complete destination plan before the package is copied into the library,
         // so a rejected import cannot leave an orphaned archive or a half-registered record.
         List<PackageFile> plannedFiles;
-        if (manifest is not null)
+        if (oiv is not null)
+        {
+            if (oiv.Files.Count == 0)
+            {
+                string why = oiv.Refusals.Count == 0
+                    ? "No loose add commands were found."
+                    : string.Join(" ", oiv.Refusals);
+                throw new PackageException(
+                    $"This OpenIV package has no loose files that can be imported safely. {why}");
+            }
+
+            plannedFiles = oiv.Files;
+        }
+        else if (manifest is not null)
         {
             plannedFiles = Packages.Files(manifest);
         }
@@ -417,10 +518,7 @@ public sealed class ModManager
         }
         else if (folder)
         {
-            plannedFiles = info.Entries
-                .Select(relative => new PackageFile(relative, relative))
-                .ToList();
-            Packages.ValidateDestinations(plannedFiles);
+            plannedFiles = Packages.AutoFilesFromNames(info.Entries);
         }
         else
         {
@@ -472,17 +570,24 @@ public sealed class ModManager
             Packages.WrapFile(packagePath, destination);
         }
 
+        string oivNote = oiv is not null && oiv.Refusals.Count > 0
+            ? " Skipped unsupported OpenIV commands: " + string.Join(" ", oiv.Refusals.Take(4))
+                + (oiv.Refusals.Count > 4 ? $" (+{oiv.Refusals.Count - 4} more)" : "") + "."
+            : "";
+
         List<PackageFile> files = plannedFiles;
         bool autoDeploy = manifest is null && files.Count > 0;
 
         var record = new ModRecord
         {
             Id = id,
-            Name = Text(manifest?["name"]) ?? Path.GetFileNameWithoutExtension(packagePath.TrimEnd(Path.DirectorySeparatorChar)),
-            Version = Text(manifest?["version"]) ?? "Unknown",
-            Author = Text(manifest?["author"]) ?? "Unknown",
-            Description = Text(manifest?["description"]) ??
-                (autoDeploy
+            Name = Text(manifest?["name"]) ?? (oiv is { Name.Length: > 0 } ? oiv.Name : null)
+                ?? Path.GetFileNameWithoutExtension(packagePath.TrimEnd(Path.DirectorySeparatorChar)),
+            Version = Text(manifest?["version"]) ?? (oiv is { Version.Length: > 0 } ? oiv.Version : null) ?? "Unknown",
+            Author = Text(manifest?["author"]) ?? (oiv is { Author.Length: > 0 } ? oiv.Author : null) ?? "Unknown",
+            Description = Text(manifest?["description"])
+                ?? (oiv is { Description.Length: > 0 } ? oiv.Description : null)
+                ?? (autoDeploy
                     ? "Manifest-free package. Every safe file is deployed to the same relative path in the target folder."
                     : "No description provided."),
             Package = Path.GetFileName(destination),
@@ -494,10 +599,16 @@ public sealed class ModManager
                 ? files.Select(file => new AutoFile { Source = file.Source, Destination = file.Destination }).ToList()
                 : new List<AutoFile>(),
             Kind = ModClassifier.Classify(manifest, info.Entries),
+            Requirements = ManifestRequirements.Parse(manifest),
             FileCount = info.Entries.Count,
             Sha256 = Hashing.Sha256File(destination),
             Priority = existing.Count == 0 ? 0 : existing.Max(mod => mod.Priority) + 1,
         };
+
+        if (oivNote.Length > 0)
+        {
+            record.Description += oivNote;
+        }
 
         lock (_stateGate)
         {
@@ -516,8 +627,19 @@ public sealed class ModManager
             }
         }
 
-        AppLog.Info($"Imported '{record.Name}' as {record.Id} ({info.Entries.Count} entries).");
-        AddHistory("Imported", record.Name, $"{info.Entries.Count} item(s) · {record.Kind}");
+        string note = $"{info.Entries.Count} item(s) · {record.Kind}";
+        if (record.Requirements.Count > 0)
+        {
+            note += $" · {record.Requirements.Count} requirement(s), advisory only";
+        }
+
+        if (oivNote.Length > 0)
+        {
+            note += " · inert OIV loose files only";
+        }
+
+        AppLog.Info($"Imported '{record.Name}' as {record.Id} ({info.Entries.Count} entries). {note}");
+        AddHistory("Imported", record.Name, note);
         return (record, info);
     }
 
@@ -635,16 +757,12 @@ public sealed class ModManager
 
     public List<Conflict> Conflicts()
     {
-        var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var owners = new Dictionary<string, (string Name, string Id)>(StringComparer.OrdinalIgnoreCase);
         var conflicts = new List<Conflict>();
         foreach (var mod in SnapshotMods().Where(mod => mod.Enabled && (mod.HasManifest || mod.AutoDeploy)))
         {
-            JsonObject? manifest = ManifestFor(mod);
-            if (manifest is null)
-            {
-                continue;
-            }
-
+            // FilesFor decides whether a manifest, auto-detected pairs, or neither apply. A null
+            // manifest is a legitimate manifest-free auto-deploy package and still claims paths.
             List<PackageFile> files;
             try
             {
@@ -663,13 +781,14 @@ public sealed class ModManager
 
             foreach (var file in files)
             {
-                if (owners.TryGetValue(file.Destination, out string? owner))
+                if (owners.TryGetValue(file.Destination, out var owner))
                 {
-                    conflicts.Add(new Conflict(file.Destination, owner, mod.Name));
+                    conflicts.Add(new Conflict(
+                        file.Destination, owner.Name, mod.Name, owner.Id, mod.Id));
                 }
                 else
                 {
-                    owners[file.Destination] = mod.Name;
+                    owners[file.Destination] = (mod.Name, mod.Id);
                 }
             }
         }
@@ -797,6 +916,268 @@ public sealed class ModManager
     }
 
     // ---------------------------------------------------------------- deployment
+    /// <summary>
+    /// Computes the exact changes a deployment would make without touching the target folder.
+    /// Install consumes this same plan, so the dialog and the execution path cannot drift. The UI
+    /// may use the cached digest for a preview; the write path always requests a full hash.
+    /// </summary>
+    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir, bool verifyFullHash = false)
+    {
+        var plan = new DeploymentPlan();
+
+        // The same guard used by the Target page runs here too, so a read-only or in-use
+        // folder cannot pass the dialog and then fail at the write stage.
+        TargetGuardResult guard = TargetGuard.Check(targetDir, RunningProcessProbe?.Invoke());
+        if (!guard.Allowed)
+        {
+            foreach (string line in guard.Message.Split('\n'))
+            {
+                if (line.Trim().Length > 0)
+                {
+                    plan.Blockers.Add(line.Trim());
+                }
+            }
+
+            return plan;
+        }
+
+        string root = Path.GetFullPath(targetDir);
+
+        if (mod.Installed)
+        {
+            plan.Blockers.Add("This package is already deployed. Sync it again to refresh its values.");
+        }
+
+        if (!mod.Enabled)
+        {
+            plan.Blockers.Add("This package is disabled.");
+        }
+
+        JsonObject? manifest = ManifestFor(mod);
+        foreach (string warning in ManifestRequirements.Warnings(manifest, mod, SnapshotMods()))
+        {
+            plan.Warnings.Add(warning);
+        }
+
+        List<PackageFile> files;
+        try
+        {
+            if (manifest is null && !mod.AutoDeploy)
+            {
+                plan.Blockers.Add("This package has no readable manifest and auto-deploy is off.");
+            }
+
+            files = FilesFor(mod);
+            if (files.Count == 0)
+            {
+                plan.Blockers.Add("This package contains no deployable files.");
+            }
+        }
+        catch (PackageException exception)
+        {
+            files = new List<PackageFile>();
+            plan.Blockers.Add(exception.Message);
+        }
+
+        string package = Path.Combine(ModsDir, mod.Package);
+        var entries = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(package))
+        {
+            plan.Blockers.Add("The package archive is missing from the library folder.");
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(mod.Sha256))
+            {
+                string actual = verifyFullHash ? Hashing.Sha256File(package) : Cache.Sha256For(package);
+                if (!string.Equals(actual, mod.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    plan.IntegrityError =
+                        "The package archive changed after it was imported. Remove and re-import it before deploying.";
+                    plan.Blockers.Add(plan.IntegrityError);
+                }
+            }
+
+            try
+            {
+                using var archive = Packages.OpenArchive(package);
+                var lookup = EntryLookup(archive);
+                foreach (var pair in lookup)
+                {
+                    entries[pair.Key] = pair.Value.Length;
+                }
+            }
+            catch (PackageException exception)
+            {
+                plan.Blockers.Add(exception.Message);
+            }
+        }
+
+        var owners = SnapshotMods()
+            .Where(candidate => candidate.Id != mod.Id && candidate.Installed && candidate.Enabled)
+            .ToList();
+
+        foreach (var file in files)
+        {
+            if (!entries.TryGetValue(file.Source, out long bytes))
+            {
+                plan.Blockers.Add($"Package is missing source file: {file.Source}");
+            }
+
+            string destination;
+            try
+            {
+                destination = Paths.ResolveWithin(root, file.Destination);
+                _ = Paths.ResolveWithin(BackupsDir, file.Destination);
+            }
+            catch (PackageException exception)
+            {
+                plan.Blockers.Add(exception.Message);
+                continue;
+            }
+
+            if (Directory.Exists(destination))
+            {
+                plan.Blockers.Add($"{file.Destination}: a directory exists at the destination path.");
+            }
+
+            bool exists = File.Exists(destination);
+            long backupBytes = 0;
+            if (exists)
+            {
+                try
+                {
+                    backupBytes = new FileInfo(destination).Length;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    plan.Blockers.Add($"{file.Destination}: {exception.Message}");
+                }
+            }
+
+            var entry = new DeploymentPlanEntry
+            {
+                Source = file.Source,
+                Destination = file.Destination,
+                Action = exists ? "replace" : "add",
+                BytesToWrite = bytes,
+                BytesToBackup = backupBytes,
+            };
+            plan.Entries.Add(entry);
+
+            string? owner = owners
+                .Where(candidate => candidate.InstalledFiles.Any(installed =>
+                    installed.Destination.Equals(file.Destination, StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(candidate => candidate.Priority)
+                .ThenByDescending(candidate => candidate.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(candidate => candidate.Name)
+                .FirstOrDefault();
+            if (owner is not null)
+            {
+                entry.ConflictOwner = owner;
+                plan.Warnings.Add($"{owner} also deploys {file.Destination}; it will be overwritten.");
+            }
+        }
+
+        // Writes land on the target volume; backups live in the data root and may be on another
+        // volume. Probe both so a full backup drive cannot fail an install after the first write.
+        long targetAvailable = FreeSpaceProbe(root);
+        long backupAvailable = FreeSpaceProbe(BackupsDir);
+        long targetRequired = plan.BytesToWrite + FreeSpaceHeadroomBytes;
+        long backupRequired = plan.BytesToBackup + FreeSpaceHeadroomBytes;
+        plan.FreeSpaceAfter = Math.Min(targetAvailable - targetRequired, backupAvailable - backupRequired);
+
+        if (targetAvailable < targetRequired)
+        {
+            plan.Blockers.Add(
+                $"Not enough free space on the target volume: need {FormatBytes(targetRequired)} " +
+                $"({FormatBytes(plan.BytesToWrite)} to write + {FormatBytes(FreeSpaceHeadroomBytes)} headroom), " +
+                $"but only {FormatBytes(targetAvailable)} is available.");
+        }
+
+        if (backupAvailable < backupRequired)
+        {
+            plan.Blockers.Add(
+                $"Not enough free space on the backup volume: need {FormatBytes(backupRequired)} " +
+                $"({FormatBytes(plan.BytesToBackup)} to back up + {FormatBytes(FreeSpaceHeadroomBytes)} headroom), " +
+                $"but only {FormatBytes(backupAvailable)} is available.");
+        }
+
+        return plan;
+    }
+
+    /// <summary>Plans every enabled package that would be touched by a deploy-all.</summary>
+    public List<(ModRecord Mod, DeploymentPlan Plan)> BuildPlanAll(string targetDir)
+    {
+        var plans = new List<(ModRecord, DeploymentPlan)>();
+        foreach (var mod in LoadOrder())
+        {
+            if (mod.Installed || (!mod.HasManifest && !mod.AutoDeploy))
+            {
+                // Installed packages only need their values re-synced; there is no file plan.
+                continue;
+            }
+
+            plans.Add((mod, BuildPlan(mod, targetDir)));
+        }
+
+        return plans;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024)
+        {
+            return $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB";
+        }
+
+        if (bytes >= 1024L * 1024)
+        {
+            return $"{bytes / (1024.0 * 1024):0.##} MiB";
+        }
+
+        if (bytes >= 1024)
+        {
+            return $"{bytes / 1024.0:0.##} KiB";
+        }
+
+        return $"{bytes} B";
+    }
+
+    /// <summary>
+    /// Resolves the source spellings used by both manifest and auto-deploy packages to real ZIP
+    /// entries, including wrapper-stripped and whitespace-trimmed names.
+    /// </summary>
+    private static Dictionary<string, ZipArchiveEntry> EntryLookup(ZipArchive archive)
+    {
+        var lookup = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries)
+        {
+            if (entry.Name.Length == 0)
+            {
+                continue;
+            }
+
+            string normalized = entry.FullName.Replace('\\', '/');
+            lookup[normalized] = entry;
+            lookup[normalized.Trim()] = entry;
+        }
+
+        var map = Packages.EntrySourceMap(
+            archive.Entries.Select(entry => entry.FullName),
+            includeRawSpellings: true);
+        foreach (var pair in map)
+        {
+            string raw = pair.Value.Replace('\\', '/');
+            if (lookup.TryGetValue(raw, out ZipArchiveEntry? entry) || lookup.TryGetValue(raw.Trim(), out entry))
+            {
+                lookup[pair.Key] = entry;
+            }
+        }
+
+        return lookup;
+    }
+
     public int Install(ModRecord mod, string targetDir)
     {
         using var operation = EnterOperation();
@@ -830,8 +1211,20 @@ public sealed class ModManager
             throw new InvalidOperationException("This package contains no deployable files.");
         }
 
+        // The plan is the single preflight gate. It re-checks every condition above plus package
+        // integrity, missing sources, path safety and free space before anything is written.
+        DeploymentPlan plan = BuildPlan(mod, root, verifyFullHash: true);
+        if (plan.IntegrityError is not null)
+        {
+            throw new InvalidOperationException(plan.IntegrityError);
+        }
+
+        if (!plan.CanDeploy)
+        {
+            throw new PackageException(string.Join(" ", plan.Blockers));
+        }
+
         string package = Path.Combine(ModsDir, mod.Package);
-        VerifyPackageIntegrity(mod, package);
 
         string installId = Guid.NewGuid().ToString("N");
         string backupRoot = Path.Combine(BackupsDir, installId);
@@ -854,17 +1247,7 @@ public sealed class ModManager
         {
             using (var archive = Packages.OpenArchive(package))
             {
-                var entries = new Dictionary<string, System.IO.Compression.ZipArchiveEntry>(
-                    StringComparer.OrdinalIgnoreCase);
-                foreach (var entry in archive.Entries)
-                {
-                    if (entry.Name.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    entries[entry.FullName.Replace('\\', '/')] = entry;
-                }
+                var entries = EntryLookup(archive);
 
                 // Preflight the whole plan before writing anything. A missing source should abort
                 // before a single destination has been replaced.
@@ -889,16 +1272,14 @@ public sealed class ModManager
                     string? backupHash = null;
                     if (File.Exists(destination))
                     {
-                        string backupPath = Paths.ResolveWithin(backupRoot, file.Destination);
-                        Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
-                        string originalHash = Hashing.Sha256File(destination);
-                        File.Copy(destination, backupPath, true);
-                        backup = Path.GetRelativePath(BackupsDir, backupPath).Replace('\\', '/');
-                        backupHash = Hashing.Sha256File(backupPath);
-                        if (!string.Equals(originalHash, backupHash, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new IOException($"Backup verification failed for {file.Destination}.");
-                        }
+                        string stagedBackup = Paths.ResolveWithin(backupRoot, file.Destination);
+                        Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
+
+                        // One streaming pass reads the original, writes the backup and computes the
+                        // full SHA-256. The digest describes the exact bytes written, so a second
+                        // read-back of a large asset is unnecessary.
+                        backupHash = Hashing.CopyFileWithHash(destination, stagedBackup);
+                        backup = PromoteBackup(stagedBackup, backupHash);
                     }
 
                     // Register the file and persist the journal before the destructive move. If the
@@ -919,11 +1300,11 @@ public sealed class ModManager
                         // Revalidate right before each write: shortens the window for a link swap
                         // between the initial check and the actual filesystem operation.
                         destination = Paths.ResolveWithin(root, file.Destination);
-                        Packages.ExtractEntryToFile(entry, temp, createNew: true);
+                        (_, string payloadHash) = Packages.ExtractEntryToFileAndHash(entry, temp, createNew: true);
 
                         destination = Paths.ResolveWithin(root, file.Destination);
                         File.Move(temp, destination, true);
-                        record.InstalledHash = Hashing.Sha256File(destination);
+                        record.InstalledHash = payloadHash;
                     }
                     finally
                     {
@@ -1089,6 +1470,7 @@ public sealed class ModManager
         }
 
         _journal.Delete();
+        PruneBackupBlobs();
         AppLog.Info($"Config written for '{mod.Name}' at {entry.Destination}.");
         AddHistory("Values written", mod.Name, entry.Destination);
         return entry.Destination;
@@ -1149,6 +1531,18 @@ public sealed class ModManager
                 continue;
             }
 
+            if (!mod.Installed)
+            {
+                DeploymentPlan plan = BuildPlan(mod, targetDir);
+                if (!plan.CanDeploy)
+                {
+                    // Blocked packages are reported with the rest of the summary instead of being
+                    // attempted one by one; unrelated packages and config-only sync still proceed.
+                    summary.Failed.Add((mod.Name, string.Join(" ", plan.Blockers)));
+                    continue;
+                }
+            }
+
             try
             {
                 LoadMod(mod, targetDir);
@@ -1171,6 +1565,135 @@ public sealed class ModManager
         return summary;
     }
 
+    /// <summary>
+    /// Finds destinations whose bytes on disk belong to another installed package. Ownership is
+    /// decided by the recorded hash of the deployed bytes, not by load priority, because a user
+    /// can deploy any single package in any order.
+    /// </summary>
+    private List<BackupRebase> PlanShadowRebases(ModRecord mod, string root, out HashSet<string> shadowed)
+    {
+        shadowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rebases = new List<BackupRebase>();
+        var others = SnapshotMods()
+            .Where(candidate => candidate.Installed && candidate.Id != mod.Id)
+            .ToList();
+
+        foreach (var file in mod.InstalledFiles)
+        {
+            string destination;
+            try
+            {
+                destination = Paths.ResolveWithin(root, file.Destination);
+            }
+            catch (PackageException)
+            {
+                // Active-file preflight reports the unsafe path.
+                continue;
+            }
+
+            if (!File.Exists(destination))
+            {
+                continue;
+            }
+
+            string actual;
+            try
+            {
+                actual = Hashing.Sha256File(destination);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Active-file preflight reports the unreadable file.
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(file.InstalledHash)
+                && string.Equals(actual, file.InstalledHash, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            ModRecord? owner = others.FirstOrDefault(candidate => candidate.InstalledFiles.Any(installed =>
+                installed.Destination.Equals(file.Destination, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(installed.InstalledHash)
+                && string.Equals(installed.InstalledHash, actual, StringComparison.OrdinalIgnoreCase)));
+            if (owner is null)
+            {
+                // Unknown bytes are left to active-file preflight, which fails closed.
+                continue;
+            }
+
+            shadowed.Add(file.Destination);
+            rebases.Add(new BackupRebase
+            {
+                OwnerModId = owner.Id,
+                Destination = file.Destination,
+                Backup = file.Backup,
+                BackupHash = file.BackupHash,
+            });
+        }
+
+        return rebases;
+    }
+
+    /// <summary>Applies the recorded baseline transfers during both normal unload and recovery.</summary>
+    private void ApplyRebases(IEnumerable<BackupRebase> rebases)
+    {
+        foreach (var rebase in rebases)
+        {
+            ModRecord? owner = Get(rebase.OwnerModId);
+            if (owner is null || !owner.Installed)
+            {
+                continue;
+            }
+
+            foreach (var file in owner.InstalledFiles.Where(file =>
+                         file.Destination.Equals(rebase.Destination, StringComparison.OrdinalIgnoreCase)))
+            {
+                file.Backup = rebase.Backup;
+                file.BackupHash = rebase.BackupHash;
+            }
+        }
+    }
+
+    /// <summary>Checks backups that will be transferred without requiring the shadowed bytes to match.</summary>
+    private List<string> PreflightBackups(IEnumerable<InstalledFile> files)
+    {
+        var problems = new List<string>();
+        foreach (var file in files)
+        {
+            if (string.IsNullOrWhiteSpace(file.Backup))
+            {
+                continue;
+            }
+
+            try
+            {
+                string backupPath = Paths.ResolveWithin(BackupsDir, file.Backup!);
+                if (!File.Exists(backupPath))
+                {
+                    problems.Add($"{file.Destination}: original backup is missing.");
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(file.BackupHash)
+                    && !string.Equals(
+                        Hashing.Sha256File(backupPath),
+                        file.BackupHash,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    problems.Add($"{file.Destination}: original backup is damaged.");
+                }
+            }
+            catch (Exception exception)
+            {
+                problems.Add($"{file.Destination}: {exception.Message}");
+            }
+        }
+
+        return problems;
+    }
+
     public int Uninstall(ModRecord mod, string targetDir)
     {
         using var operation = EnterOperation();
@@ -1182,15 +1705,32 @@ public sealed class ModManager
             throw new InvalidOperationException("This package is not deployed.");
         }
 
-        // Preflight every file before touching anything. A later failure must not leave the
-        // target half-restored, and a missing/damaged backup must never be skipped silently.
-        var problems = PreflightUninstall(mod.InstalledFiles, root);
+        var rebases = PlanShadowRebases(mod, root, out var shadowed);
+        var activeFiles = mod.InstalledFiles
+            .Where(file => !shadowed.Contains(file.Destination))
+            .ToList();
+        var shadowedFiles = mod.InstalledFiles
+            .Where(file => shadowed.Contains(file.Destination))
+            .ToList();
+
+        // Active files must still match the bytes this package deployed. Shadowed files hold
+        // another package's bytes, so only the backups that will be transferred are checked.
+        var problems = PreflightUninstall(activeFiles, root);
+        problems.AddRange(PreflightBackups(shadowedFiles));
         if (problems.Count > 0)
         {
             throw new InvalidOperationException(
                 "Refusing to unload because the target or backups are not in a known state: "
                 + string.Join(" ", problems));
         }
+
+        var steps = activeFiles.Select(CloneStep).ToList();
+        steps.AddRange(shadowedFiles.Select(file =>
+        {
+            var clone = CloneStep(file);
+            clone.Kind = "shadowed";
+            return clone;
+        }));
 
         var journal = new DeploymentJournal
         {
@@ -1201,7 +1741,8 @@ public sealed class ModManager
             TargetDir = root,
             InstallId = mod.InstallId ?? "",
             StartedAt = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-            Steps = mod.InstalledFiles.Select(CloneStep).ToList(),
+            Steps = steps,
+            Rebases = rebases,
         };
         _journal.Write(journal);
         AppLog.Info($"Unload started for '{mod.Name}' ({mod.Id}) from {root}.");
@@ -1228,6 +1769,10 @@ public sealed class ModManager
             throw new InvalidOperationException(RecoveryWarning, exception);
         }
 
+        // Hand the true original baseline to the package that now owns any shadowed paths. The
+        // journal already records these transfers, so recovery can repeat them after a crash.
+        ApplyRebases(journal.Rebases);
+
         mod.Installed = false;
         mod.InstalledFiles = new List<InstalledFile>();
         mod.InstallId = null;
@@ -1245,6 +1790,7 @@ public sealed class ModManager
         }
 
         _journal.Delete();
+        PruneBackupBlobs();
         AppLog.Info($"Unload complete for '{mod.Name}': {restored} original file(s) restored.");
         AddHistory("Unloaded", mod.Name, $"{restored} original file(s) restored");
         return restored;
@@ -1341,6 +1887,11 @@ public sealed class ModManager
         var failures = new List<string>();
         foreach (var file in files.Reverse())
         {
+            if (string.Equals(file.Kind, "shadowed", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             try
             {
                 string destination = Paths.ResolveWithin(root, file.Destination);
@@ -1450,6 +2001,120 @@ public sealed class ModManager
         return failures;
     }
 
+    private const string BackupBlobFolder = "blobs";
+
+    /// <summary>
+    /// Moves a freshly hashed backup into a content-addressed store. Identical originals share one
+    /// blob, so overlapping mods no longer duplicate multi-gigabyte backup files.
+    /// </summary>
+    private string PromoteBackup(string staged, string hash)
+    {
+        string relative = $"{BackupBlobFolder}/{hash[..2]}/{hash}";
+        string blob = Paths.ResolveWithin(BackupsDir, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(blob)!);
+        if (File.Exists(blob))
+        {
+            TryDelete(staged);
+        }
+        else
+        {
+            File.Move(staged, blob, true);
+        }
+
+        return relative;
+    }
+
+    /// <summary>
+    /// Removes unreferenced content-addressed blobs and superseded config transaction snapshots.
+    /// Every path that is still referenced by a deployed package is retained so rollback works.
+    /// </summary>
+    public int PruneBackupBlobs()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in SnapshotMods())
+        {
+            foreach (var file in mod.InstalledFiles)
+            {
+                if (!string.IsNullOrWhiteSpace(file.Backup)
+                    && file.Backup.StartsWith(BackupBlobFolder + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    referenced.Add(file.Backup);
+                }
+
+                if (!string.IsNullOrWhiteSpace(file.TransactionBackup))
+                {
+                    referenced.Add(file.TransactionBackup);
+                }
+            }
+        }
+
+        int removed = 0;
+        string blobRoot = Path.Combine(BackupsDir, BackupBlobFolder);
+        if (Directory.Exists(blobRoot))
+        {
+            removed += PruneUnreferencedFiles(blobRoot, referenced);
+        }
+
+        // Each config update snapshots the previous generated file under transaction-<guid>.
+        // After the new file is committed that snapshot is no longer referenced and would
+        // otherwise accumulate indefinitely.
+        try
+        {
+            foreach (string directory in Directory.EnumerateDirectories(
+                BackupsDir, "transaction-*", SearchOption.AllDirectories))
+            {
+                removed += PruneUnreferencedFiles(directory, referenced);
+                try
+                {
+                    // Non-recursive: a referenced snapshot keeps its directory in place.
+                    Directory.Delete(directory);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // Keep a non-empty directory for a later pass.
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"Could not scan transaction snapshots for pruning: {exception.Message}");
+        }
+
+        return removed;
+    }
+
+    private int PruneUnreferencedFiles(string root, HashSet<string> referenced)
+    {
+        int removed = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                string relative = Path.GetRelativePath(BackupsDir, file).Replace('\\', '/');
+                if (referenced.Contains(relative))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(file);
+                    removed++;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // Keep an unreachable file for a later pass instead of breaking the operation.
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"Could not scan '{root}' for pruning: {exception.Message}");
+        }
+
+        return removed;
+    }
+
     private InstalledFile? WriteConfig(
         ModRecord mod,
         JsonObject manifest,
@@ -1475,16 +2140,11 @@ public sealed class ModManager
         string? backupHash = null;
         if (backupExisting && File.Exists(destination))
         {
-            string backupPath = Paths.ResolveWithin(backupRoot, safeRelative);
-            Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
-            string originalHash = Hashing.Sha256File(destination);
-            File.Copy(destination, backupPath, true);
-            backup = Path.GetRelativePath(BackupsDir, backupPath).Replace('\\', '/');
-            backupHash = Hashing.Sha256File(backupPath);
-            if (!string.Equals(originalHash, backupHash, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new IOException($"Backup verification failed for {safeRelative}.");
-            }
+            string stagedBackup = Paths.ResolveWithin(backupRoot, safeRelative);
+            Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
+            string backupDigest = Hashing.CopyFileWithHash(destination, stagedBackup);
+            backup = PromoteBackup(stagedBackup, backupDigest);
+            backupHash = backupDigest;
         }
         else if (existing?.Backup is not null)
         {
@@ -1503,20 +2163,8 @@ public sealed class ModManager
                 backupRoot,
                 $"transaction-{Guid.NewGuid():N}/{safeRelative}");
             Directory.CreateDirectory(Path.GetDirectoryName(snapshot)!);
-            string currentHash = Hashing.Sha256File(destination);
-            using (var input = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                input.CopyTo(output);
-                output.Flush(true);
-            }
-
+            transactionBackupHash = Hashing.CopyFileWithHash(destination, snapshot);
             transactionBackup = Path.GetRelativePath(BackupsDir, snapshot).Replace('\\', '/');
-            transactionBackupHash = Hashing.Sha256File(snapshot);
-            if (!string.Equals(currentHash, transactionBackupHash, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new IOException($"Config snapshot verification failed for {safeRelative}.");
-            }
         }
 
         var schema = ModConfig.ParseSchema(manifest["settings"] ?? manifest["variables"]);
@@ -1569,6 +2217,21 @@ public sealed class ModManager
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // A leftover temp file is harmless compared with masking the original failure.
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: the OS temp folder is cleaned up eventually.
         }
     }
 

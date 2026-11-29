@@ -25,8 +25,16 @@ public sealed class MainViewModel
 
     public void AcknowledgeCorruptJournal() => Services.Deployment.AcknowledgeCorruptJournal();
 
+    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir) =>
+        Services.Deployment.Plan(mod, targetDir);
+
+    public IReadOnlyList<(ModRecord Mod, DeploymentPlan Plan)> BuildPlanAll(string targetDir) =>
+        Services.Deployment.PlanAll(targetDir);
+
     public ModRecord? Get(string? id) => Services.Library.Get(id);
     public JsonObject? ManifestFor(ModRecord mod) => Services.Library.ManifestFor(mod);
+    public IReadOnlyList<string> RequirementWarnings(ModRecord mod) =>
+        ManifestRequirements.Warnings(ManifestFor(mod), mod, Mods);
     public IReadOnlyList<PackageFile> FilesFor(ModRecord mod) => Services.Library.FilesFor(mod);
 
     public Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path) =>

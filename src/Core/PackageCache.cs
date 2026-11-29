@@ -15,6 +15,8 @@ public sealed class PackageCache
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Fingerprint, string Hash)> _hashes =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private sealed class Entry
     {
@@ -63,11 +65,38 @@ public sealed class PackageCache
         return new List<ConfigField>(schema);
     }
 
+    /// <summary>
+    /// Full SHA-256 of a package, cached by the same file fingerprint used for manifests. A
+    /// multi-gigabyte archive is therefore hashed once per change, not once per plan/deploy pass.
+    /// </summary>
+    public string Sha256For(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string fingerprint = Fingerprint(full);
+        lock (_gate)
+        {
+            if (_hashes.TryGetValue(full, out var cached) && cached.Fingerprint == fingerprint)
+            {
+                return cached.Hash;
+            }
+        }
+
+        string hash = Hashing.Sha256File(full);
+        lock (_gate)
+        {
+            _hashes[full] = (fingerprint, hash);
+        }
+
+        return hash;
+    }
+
     public void Invalidate(string path)
     {
         lock (_gate)
         {
-            _entries.Remove(Path.GetFullPath(path));
+            string full = Path.GetFullPath(path);
+            _entries.Remove(full);
+            _hashes.Remove(full);
         }
     }
 
@@ -76,6 +105,7 @@ public sealed class PackageCache
         lock (_gate)
         {
             _entries.Clear();
+            _hashes.Clear();
         }
     }
 

@@ -8,6 +8,18 @@ using ViModManager.Models;
 namespace ViModManager.Core;
 
 /// <summary>
+/// Transfers an unloaded package's baseline to the package whose bytes are actually on disk, so a
+/// later unload restores the true original rather than a superseded generation.
+/// </summary>
+public sealed class BackupRebase
+{
+    public string OwnerModId { get; set; } = "";
+    public string Destination { get; set; } = "";
+    public string? Backup { get; set; }
+    public string? BackupHash { get; set; }
+}
+
+/// <summary>
 /// A durable record of an in-flight destructive operation. It is written before a destination is
 /// touched, so a crash can be resolved on the next launch instead of leaving files half deployed.
 /// </summary>
@@ -28,6 +40,7 @@ public sealed class DeploymentJournal
     public string InstallId { get; set; } = "";
     public string StartedAt { get; set; } = "";
     public List<InstalledFile> Steps { get; set; } = new();
+    public List<BackupRebase> Rebases { get; set; } = new();
 }
 
 public enum JournalReadStatus

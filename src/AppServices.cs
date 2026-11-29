@@ -33,6 +33,7 @@ public sealed class AppServices
         Directory.CreateDirectory(BackupsDir);
 
         Settings = new JsonStore<AppSettings>(Path.Combine(DataDir, "settings.json"));
+        Settings.Current.Normalize();
         Mods = new JsonStore<ModDatabase>(Path.Combine(DataDir, "mods.json"));
         History = new JsonStore<HistoryDatabase>(Path.Combine(DataDir, "history.json"));
         Profiles = new JsonStore<ProfileDatabase>(Path.Combine(DataDir, "profiles.json"));

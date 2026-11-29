@@ -13,6 +13,8 @@ VI Mod Manager treats package payloads as data. It does not execute them or insp
 | **`.zip` archive** | Imported directly into `mods/`. Uses root `vmm-manifest.json` if present; otherwise safe entries auto-deploy to matching relative paths. |
 | **Folder** | Packed safely into a `.zip` inside `mods/` (ignoring symlinks/junctions). Uses root `vmm-manifest.json` if present. |
 | **Single file** | Wrapped in a manifest-free `.zip` so any standalone asset can be tracked, enabled/disabled, and deployed reversibly. |
+| **`.7z` / `.rar`** | Unpacked once, then inspected and imported like any other package. Password-protected and split-volume archives are refused. |
+| **`.oiv`** | Root `assembly.xml` is read as inert data. Plain loose `<add>` files are imported; archive, text, XML, PSO, delete and script commands are refused with counted reasons. Nothing is executed. |
 
 ---
 
@@ -26,6 +28,8 @@ VI Mod Manager treats package payloads as data. It does not execute them or insp
   "author": "VI Mod Manager",
   "description": "A harmless demo package for testing the values editor, load order, and reversible deploy/unload flow. Writes only demo text files and a generated JSON config.",
   "kind": "Config",
+  "requires": ["Example Base >= 1.0"],
+  "manager_version": ">= 0.3",
   "settings": [
     {
       "key": "scale",
@@ -88,6 +92,8 @@ Packages created with the earlier `vi-mod.json` filename continue to import. New
 | `version`, `author`, `description` | Optional | Metadata shown in package details. |
 | `kind` (or `category`) | Optional | Asset category badge (`Texture`, `Model`, `Script`, `Audio`, `Archive`, `Config`, `Other`). Auto-detected if omitted. |
 | `settings` (or `variables`) | Optional | Array of typed configuration fields rendered in the UI. |
+| `requires` / `requirements` / `dependencies` | Optional | Strings or objects naming other packages and optional version constraints. Advisory only: they produce warnings in the Library and pre-deploy plan; the manager never installs, downloads or executes anything they name. |
+| `manager_version`, `game_version` | Optional | Advisory version declarations. Manager constraints are compared with the running build; game versions are shown as a note because this folder manager does not verify game versions or claim compatibility. |
 | `config.file` | Optional | Relative destination inside the target folder where typed JSON values are written on deployment. |
 | `files` | Optional | Array of `{ "source": "...", "destination": "..." }` copy mappings. |
 
@@ -104,6 +110,12 @@ Packages created with the earlier `vi-mod.json` filename continue to import. New
 | `text` | Text box | `default`, `description` |
 
 Custom key/value string entries can also be added to any package directly in the Library UI.
+
+### Dependency declarations
+
+A requirement can be a string (`"Base Pack >= 1.2"`), a mapping (`{ "id": "Base Pack", "version": ">= 1.2", "optional": true }`), or an object under `requires`, `requirements` or `dependencies`. Accepted operators are `>=`, `>`, `<=`, `<`, `=`/`==`, `^` (minimum), `~` (exact) and a trailing `+` (minimum). A bare version is treated as a minimum.
+
+Warnings are produced when a required package is absent from the library, disabled, not deployed, or deployed with an incompatible version. Optional entries never warn about absence. `manager_version` is compared with the running build; `game_version` is only reported as a note, with no compatibility claim.
 
 ---
 
@@ -123,11 +135,11 @@ Every relative path (`files[].source`, `files[].destination`, `config.file`, and
 - Passes through an existing symbolic link or junction inside the target folder;
 - Duplicates another destination in the same package, including the generated `config.file` destination (compared case-insensitively, as Windows does).
 
-The selected target is resolved through a generic local-folder adapter. The manager never identifies a game or application, never matches executable names, and never opens proprietary containers; it only describes and writes into an ordinary directory.
+The selected target is resolved through a generic local-folder adapter. The manager can read known executable names inside that folder as hints, and it blocks deployment when a process is running from the folder or the folder is read-only. It never opens proprietary containers, identifies an official PC SKU, or claims compatibility; it only describes and writes into an ordinary directory.
 
 ZIP archives are checked for structural ambiguity: duplicate entry names are rejected because they would make a destination plan ambiguous. There are no artificial compressed-size, expanded-size, per-entry, entry-count, or compression-ratio caps. Payload bytes stream directly to disk, so a 70 GB asset is handled the same way as a small file, subject only to available disk space and the filesystem. Manifest text is bounded during inspection so a malformed archive cannot exhaust memory; payload sizes are never capped. Manifests are read as UTF-8 JSON; a manifest that is not valid JSON is rejected without executing anything.
 
-Before replacing any existing file in the target folder, VI Mod Manager copies the original into `backups/<install-id>/` and records both the original backup hash and the deployed file's SHA-256 hash. The stored package hash is verified before any file is written; a changed archive is refused until it is re-imported. On unload, every file is preflighted first. If the deployed file was modified outside the manager, or a required backup is missing or damaged, the unload is refused and the deployment record is kept so no files are stranded.
+Before replacing any existing file in the target folder, VI Mod Manager copies the original once into a content-addressed store at `backups/blobs/<prefix>/<sha256>` and records both the original backup hash and the deployed file's SHA-256 hash. Identical originals from overlapping mods share one blob; unload prunes blobs no deployed package references. The copy and full SHA-256 are computed in one streaming pass, so a 70 GB asset is not read twice. The stored package hash is verified before any file is written; a changed archive is refused until it is re-imported. On unload, every file is preflighted first. If the deployed file was modified outside the manager, or a required backup is missing or damaged, the unload is refused and the deployment record is kept so no files are stranded.
 
 Every destructive step is recorded in a local `deployment-journal.json` before a destination is touched. On the next launch, an interrupted install is rolled back (before commit) or completed (after commit), and interrupted unloads or config writes are finished. If recovery cannot verify a safe state, the journal is kept and the UI shows a warning instead of risking a partial deployment.
 

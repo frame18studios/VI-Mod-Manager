@@ -1,28 +1,67 @@
+using System.Collections.Generic;
+
 namespace ViModManager.Models;
 
 public sealed class AppSettings
 {
+    public const int MinDownloadMb = 64;
+    public const int MaxDownloadMbLimit = 65536;
+
+    // ---- appearance -------------------------------------------------------
     public string Accent { get; set; } = "#ff5ca8";
-    public string Background { get; set; } = "#0d0912";
-    public string Surface { get; set; } = "#150f1c";
-    public string Panel { get; set; } = "#1d1526";
-    public string Text { get; set; } = "#faf4fc";
-    public string Muted { get; set; } = "#b4a3c0";
+    public string Accent2 { get; set; } = "#b833ff";
+    public string Background { get; set; } = "#120a12";
+    public string Surface { get; set; } = "#1b1019";
+    public string Panel { get; set; } = "#261725";
+    public string Text { get; set; } = "#fff5fa";
+    public string Muted { get; set; } = "#c9a9bd";
     public int FontSize { get; set; } = 13;
-    public string TargetPath { get; set; } = "";
-    public string ThemePreset { get; set; } = "Nocturne";
+    public string ThemePreset { get; set; } = "Pink";
     public string CornerStyle { get; set; } = "Rounded";
+    public string Density { get; set; } = "Comfortable";
+    public bool AccentGradient { get; set; } = true;
+
+    // ---- workspace --------------------------------------------------------
+    public string TargetPath { get; set; } = "";
+    public bool RememberLastPage { get; set; } = true;
+    public string StartPage { get; set; } = "Overview";
+    public int LastPage { get; set; }
+
+    // ---- behaviour --------------------------------------------------------
+    public bool ConfirmDelete { get; set; } = true;
+    public bool ConfirmUnload { get; set; } = true;
+    public bool AutoVerifyImport { get; set; } = true;
+    public bool EnableNewMods { get; set; } = true;
+
+    // ---- imports & downloads ---------------------------------------------
+    public string DefaultAuthor { get; set; } = "";
+    /// <summary>Use the automatic ceiling (a quarter of free space, capped at 64 GB).</summary>
+    public bool AutoDownloadLimit { get; set; } = true;
+    /// <summary>Manual ceiling in MiB, used only when AutoDownloadLimit is false.</summary>
+    public int MaxDownloadMb { get; set; } = 65536;
+    public bool OpenAfterFetch { get; set; } = true;
+    public List<string> RecentLinks { get; set; } = new();
+
+    /// <summary>Clamps values loaded from older or hand-edited settings documents.</summary>
+    public void Normalize()
+    {
+        MaxDownloadMb = System.Math.Clamp(MaxDownloadMb, MinDownloadMb, MaxDownloadMbLimit);
+        RecentLinks ??= new List<string>();
+    }
 
     public void ResetColors()
     {
         Accent = "#ff5ca8";
-        Background = "#0d0912";
-        Surface = "#150f1c";
-        Panel = "#1d1526";
-        Text = "#faf4fc";
-        Muted = "#b4a3c0";
-        ThemePreset = "Nocturne";
+        Accent2 = "#b833ff";
+        Background = "#120a12";
+        Surface = "#1b1019";
+        Panel = "#261725";
+        Text = "#fff5fa";
+        Muted = "#c9a9bd";
+        ThemePreset = "Pink";
         CornerStyle = "Rounded";
+        Density = "Comfortable";
+        AccentGradient = true;
     }
 
     public void ResetAll()
@@ -30,5 +69,17 @@ public sealed class AppSettings
         ResetColors();
         FontSize = 13;
         TargetPath = "";
+        RememberLastPage = true;
+        StartPage = "Overview";
+        LastPage = 0;
+        ConfirmDelete = true;
+        ConfirmUnload = true;
+        AutoVerifyImport = true;
+        EnableNewMods = true;
+        DefaultAuthor = "";
+        AutoDownloadLimit = true;
+        MaxDownloadMb = 65536;
+        OpenAfterFetch = true;
+        RecentLinks = new List<string>();
     }
 }

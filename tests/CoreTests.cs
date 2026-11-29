@@ -469,6 +469,31 @@ public sealed class CoreTests : IDisposable
         Assert.Equal("Other", ModClassifier.Classify(new[] { "readme.md" }));
     }
 
+    [Theory]
+    [InlineData("common.rpf")]
+    [InlineData("level.RPF9")]
+    [InlineData("bundle.pak")]
+    [InlineData("pack.zip")]
+    [InlineData("pack.7z")]
+    [InlineData("pack.rar")]
+    [InlineData("script.oiv")]
+    public void ContainerPayloadsAreNotOfferedAsExtractableAssets(string path)
+    {
+        Assert.True(ModClassifier.IsContainer(path));
+        Assert.False(ModClassifier.CanExtractEntry(path));
+    }
+
+    [Theory]
+    [InlineData("character.asset")]
+    [InlineData("hands_13_trfdf#dr.ydd")]
+    [InlineData("settings.json")]
+    [InlineData("texture.dds")]
+    public void OrdinaryFilesCanStillBeSavedOutOfThePackage(string path)
+    {
+        Assert.False(ModClassifier.IsContainer(path));
+        Assert.True(ModClassifier.CanExtractEntry(path));
+    }
+
     [Fact]
     public void SafeRelativeAllowsDoubleDotsInsideNamesButRejectsWindowsDeviceNames()
     {

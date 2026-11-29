@@ -104,6 +104,29 @@ public static class Packages
         return contents;
     }
 
+    /// <summary>Reads a folder as package contents, including a manifest when one is present.</summary>
+    public static PackageContents InspectFolder(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            throw new PackageException("Package folder not found.");
+        }
+
+        var contents = new PackageContents();
+        foreach (string relative in SafeFolderFiles(directory))
+        {
+            contents.Entries.Add(relative);
+        }
+
+        string? manifestPath = FindManifestFile(directory);
+        if (manifestPath is not null && !Paths.IsReparsePoint(manifestPath))
+        {
+            contents.Manifest = ReadManifestFile(manifestPath);
+        }
+
+        return contents;
+    }
+
     /// <summary>Opens a ZIP and rejects structurally ambiguous archives before use.</summary>
     public static ZipArchive OpenArchive(string path)
     {
@@ -139,7 +162,17 @@ public static class Packages
     /// the target folder pass <paramref name="createNew"/> so an existing file or link is never
     /// truncated or followed.
     /// </summary>
-    public static long ExtractEntryToFile(ZipArchiveEntry entry, string destination, bool createNew = false)
+    public static long ExtractEntryToFile(ZipArchiveEntry entry, string destination, bool createNew = false) =>
+        ExtractEntryToFileAndHash(entry, destination, createNew).Bytes;
+
+    /// <summary>
+    /// Streams one ZIP entry to disk while hashing the exact bytes written. No artificial size cap
+    /// is applied; the deployed hash is a full SHA-256, computed in the same pass as the write.
+    /// </summary>
+    public static (long Bytes, string Sha256) ExtractEntryToFileAndHash(
+        ZipArchiveEntry entry,
+        string destination,
+        bool createNew = false)
     {
         try
         {
@@ -149,17 +182,20 @@ public static class Packages
                 createNew ? FileMode.CreateNew : FileMode.Create,
                 FileAccess.Write,
                 FileShare.None);
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+                System.Security.Cryptography.HashAlgorithmName.SHA256);
             var buffer = new byte[81920];
             long total = 0;
             int read;
             while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
             {
+                hash.AppendData(buffer, 0, read);
                 output.Write(buffer, 0, read);
                 total += read;
             }
 
             output.Flush(true);
-            return total;
+            return (total, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
         }
         catch (InvalidDataException)
         {
@@ -291,20 +327,31 @@ public static class Packages
     /// </summary>
     public static List<PackageFile> AutoFiles(string path)
     {
-        var result = new List<PackageFile>();
         using var archive = OpenArchive(path);
-        foreach (var entry in archive.Entries)
+        return AutoFilesFromNames(archive.Entries.Select(entry => entry.FullName));
+    }
+
+    /// <summary>
+    /// Shared auto-deploy mapping for ZIP and folder imports. Each pair maps the deploy source to
+    /// the original archive entry name, so wrapper stripping and whitespace normalization stay in
+    /// sync with the integrity preflight that later reads the archive again.
+    /// </summary>
+    public static List<KeyValuePair<string, string>> EntrySourceMap(
+        IEnumerable<string> names,
+        bool includeRawSpellings = false)
+    {
+        var items = new List<KeyValuePair<string, string>>();
+        foreach (string name in names)
         {
-            string name = entry.FullName.Replace('\\', '/').Trim();
-            if (name.Length == 0 || name.EndsWith('/') || IsMetadata(name))
+            string trimmed = name.Replace('\\', '/').Trim();
+            if (trimmed.Length == 0 || trimmed.EndsWith('/') || IsMetadata(trimmed))
             {
                 continue;
             }
 
             try
             {
-                string safe = Paths.SafeRelative(name);
-                result.Add(new PackageFile(safe, safe));
+                items.Add(new KeyValuePair<string, string>(Paths.SafeRelative(trimmed), name));
             }
             catch (PackageException)
             {
@@ -312,9 +359,110 @@ public static class Packages
             }
         }
 
+        // Only a root manifest changes import behaviour. A nested manifest is just another payload
+        // file, so wrapper stripping must not be suppressed by it.
+        bool hasRootManifest = items.Any(item =>
+            string.Equals(item.Key, ManifestFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(item.Key, LegacyManifestFileName, StringComparison.OrdinalIgnoreCase));
+
+        if (!hasRootManifest)
+        {
+            string? root = CommonRoot(items.Select(item => item.Key).ToList());
+            if (root is not null)
+            {
+                var stripped = items
+                    .Select(item => new KeyValuePair<string, string>(item.Key[(root.Length + 1)..], item.Value))
+                    .ToList();
+                if (stripped.All(item => item.Key.Length > 0)
+                    && stripped.Select(item => item.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() == stripped.Count)
+                {
+                    items = stripped;
+                }
+            }
+        }
+
+        // Manifest packages may name the raw archive path directly; the deploy prepass keeps those
+        // spellings resolvable for entries that already passed path validation. Auto-deploy uses
+        // only the normalized destinations so duplicates such as "a.txt" and " a.txt" stay deduped.
+        if (includeRawSpellings)
+        {
+            foreach (var item in items.ToList())
+            {
+                string normalized = item.Value.Replace('\\', '/');
+                if (!items.Any(candidate => string.Equals(candidate.Key, normalized, StringComparison.OrdinalIgnoreCase)))
+                {
+                    items.Add(new KeyValuePair<string, string>(normalized, item.Value));
+                }
+
+                string trimmedRaw = normalized.Trim();
+                if (!string.Equals(trimmedRaw, normalized, StringComparison.Ordinal)
+                    && !items.Any(candidate => string.Equals(candidate.Key, trimmedRaw, StringComparison.OrdinalIgnoreCase)))
+                {
+                    items.Add(new KeyValuePair<string, string>(trimmedRaw, item.Value));
+                }
+            }
+        }
+
+        return items;
+    }
+
+    /// <summary>
+    /// Auto-deploy pairs for a manifest-free package. A single wrapper folder that holds every
+    /// entry is removed once; known game folders, multi-root archives and root manifests are left
+    /// untouched.
+    /// </summary>
+    public static List<PackageFile> AutoFilesFromNames(IEnumerable<string> names)
+    {
+        var result = EntrySourceMap(names)
+            .Select(item => new PackageFile(item.Key, item.Key))
+            .ToList();
+
         // Two entries such as A.txt and a.txt would silently overwrite each other on Windows.
         ValidateDestinations(result);
         return result;
+    }
+
+    /// <summary>Folders that are deployment destinations rather than archive wrappers.</summary>
+    private static readonly HashSet<string> KnownRootFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "scripts", "mods", "plugins", "assets", "textures", "models", "vehicles", "audio",
+        "data", "maps", "common", "update", "dlcpacks", "x64", "x86", "peds", "weapons",
+        "objects", "levels", "shaders", "materials", "fonts", "content", "resources",
+    };
+
+    private static string? CommonRoot(IReadOnlyList<string> names)
+    {
+        if (names.Count == 0)
+        {
+            return null;
+        }
+
+        string? root = null;
+        foreach (string name in names)
+        {
+            int slash = name.IndexOf('/');
+            if (slash <= 0)
+            {
+                return null;
+            }
+
+            string first = name[..slash];
+            if (KnownRootFolders.Contains(first))
+            {
+                return null;
+            }
+
+            if (root is null)
+            {
+                root = first;
+            }
+            else if (!string.Equals(root, first, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        return root;
     }
 
     /// <summary>
@@ -609,5 +757,28 @@ public static class Hashing
         using var stream = File.OpenRead(path);
         using var sha = System.Security.Cryptography.SHA256.Create();
         return Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Copies a file and computes the full SHA-256 in one streaming pass. The returned digest
+    /// describes the bytes written to <paramref name="destination"/>, which is what backup
+    /// verification needs; large assets are not read a second time.
+    /// </summary>
+    public static string CopyFileWithHash(string source, string destination)
+    {
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            output.Write(buffer, 0, read);
+        }
+
+        output.Flush(true);
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 }

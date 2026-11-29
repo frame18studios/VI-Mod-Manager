@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -18,33 +21,45 @@ namespace ViModManager.Views;
 
 public partial class MainWindow : Window
 {
-    private static readonly (string Title, string Subtitle, string Icon)[] Sections =
+    private const string WorkspaceGroup = "WORKSPACE";
+    private const string SetupGroup = "SETUP";
+    private const string SystemGroup = "SYSTEM";
+
+    private static readonly (string Title, string Subtitle, string Icon, string Group)[] Sections =
     {
-        ("Overview", "Library health, quick actions and recent changes.", Icons.Overview),
-        ("Library", "Import, configure and manage your packages.", Icons.Library),
-        ("Load order", "Control deployment priority and resolve overlaps.", Icons.Order),
-        ("Profiles", "Save and switch complete workspace snapshots.", Icons.Profiles),
-        ("Target folder", "Select where packages are deployed.", Icons.Target),
-        ("History", "Chronological log of all workspace actions.", Icons.History),
-        ("Customization", "Adjust colors, corners and text size.", Icons.Customization),
+        ("Overview", "Status and activity", Icons.Overview, WorkspaceGroup),
+        ("Library", "Packages", Icons.Library, WorkspaceGroup),
+        ("Load order", "Deploy priority", Icons.Order, WorkspaceGroup),
+        ("Profiles", "Saved setups", Icons.Profiles, SetupGroup),
+        ("Target folder", "Deployment folder", Icons.Target, SetupGroup),
+        ("History", "Activity log", Icons.History, SystemGroup),
+        ("Settings", "Preferences", Icons.Settings, SystemGroup),
+        ("Assets", "Files inside packages", Icons.Assets, WorkspaceGroup),
+    };
+
+    /// <summary>Display order of the sidebar; page indices stay stable so links never drift.</summary>
+    private static readonly int[] NavOrder = { 0, 1, 7, 2, 3, 4, 5, 6 };
+
+    private static readonly string[] StartPageChoices =
+    {
+        "Overview", "Library", "Assets", "Load order", "Profiles", "Target folder", "History", "Settings",
     };
 
     private readonly AppServices _services;
     private readonly MainViewModel _viewModel;
     private readonly Dictionary<int, Control> _pages = new();
     private readonly Dictionary<int, Func<Control>> _pageBuilders = new();
-    private readonly List<ToggleButton> _navButtons = new();
+    private readonly Dictionary<int, ToggleButton> _navButtons = new();
     private readonly List<(ConfigField Field, Func<string> Read)> _fieldReaders = new();
     private readonly List<(Border Row, TextBox Key, TextBox Value)> _customRows = new();
     private readonly Dictionary<string, (Button Button, Border Swatch)> _colorRows = new();
     private readonly Dictionary<string, Border> _presetCards = new();
     private readonly Dictionary<string, Button> _cornerButtons = new();
     private readonly Dictionary<Control, double> _baseFontSizes = new();
+    private readonly Dictionary<Control, double> _baseLineHeights = new();
 
     private ContentControl _pageHost = null!;
     private TextBlock _pageTitle = null!;
-    private TextBlock _pageSub = null!;
-    private TextBlock _pageKicker = null!;
     private TextBlock _targetChip = null!;
     private Border _targetChipBorder = null!;
     private TextBlock _targetFolders = null!;
@@ -102,12 +117,352 @@ public partial class MainWindow : Window
         _services = services;
         _viewModel = services.ViewModel;
         InitializeComponent();
-        RootGrid.Margin = new Thickness(16);
         BuildUi();
         SetupDragDrop();
+        SetupShortcuts();
+        ApplyDensity();
         RefreshSidebarProfile();
         Opened += (_, _) => ApplyFontScale();
-        Go(0);
+        _pageIndex = ResolveStartPage();
+        Go(_pageIndex);
+    }
+
+    private AppSettings Settings => _services.Settings.Current;
+
+    // ------------------------------------------------------------- start page
+    private int ResolveStartPage()
+    {
+        if (Settings.RememberLastPage)
+        {
+            return Math.Clamp(Settings.LastPage, 0, Sections.Length - 1);
+        }
+
+        return PageIndexFor(Settings.StartPage);
+    }
+
+    private static int PageIndexFor(string name)
+    {
+        for (int index = 0; index < Sections.Length; index++)
+        {
+            if (string.Equals(Sections[index].Title, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return index;
+            }
+        }
+
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ shell
+    private void BuildUi()
+    {
+        RootGrid.ColumnDefinitions = new ColumnDefinitions("278,*");
+
+        Border sidebar = BuildSidebar();
+        sidebar.Margin = new Thickness(16, 16, 0, 16);
+        Grid.SetColumn(sidebar, 0);
+        RootGrid.Children.Add(sidebar);
+
+        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+
+        Control header = BuildHeader();
+        header.Margin = new Thickness(26, 18, 26, 0);
+        Grid.SetRow(header, 0);
+        content.Children.Add(header);
+
+        _pageHost = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(26, 0, 18, 18),
+        };
+        Grid.SetRow(_pageHost, 1);
+        content.Children.Add(_pageHost);
+
+        Grid.SetColumn(content, 1);
+        RootGrid.Children.Add(content);
+
+        _pageBuilders[0] = BuildOverviewPage;
+        _pageBuilders[1] = BuildLibraryPage;
+        _pageBuilders[2] = BuildOrderPage;
+        _pageBuilders[3] = BuildProfilesPage;
+        _pageBuilders[4] = BuildTargetPage;
+        _pageBuilders[5] = BuildHistoryPage;
+        _pageBuilders[6] = BuildSettingsPage;
+        _pageBuilders[7] = BuildAssetsPage;
+    }
+
+    private Border BuildSidebar()
+    {
+        var brandName = Ui.Text("VI Mod Manager", null, false, 15.5, FontWeight.Bold);
+        brandName.VerticalAlignment = VerticalAlignment.Center;
+
+        var brand = Ui.HStack(11);
+        brand.Children.Add(Icons.LogoMark(42));
+        brand.Children.Add(brandName);
+
+        var versionBadge = Ui.Badge($"{AppInfo.DisplayVersion} · {AppInfo.Channel}", "accent");
+        versionBadge.Margin = new Thickness(0, 8, 0, 0);
+        versionBadge.HorizontalAlignment = HorizontalAlignment.Left;
+
+        var brandBody = Ui.VStack(0);
+        brandBody.Children.Add(brand);
+        brandBody.Children.Add(versionBadge);
+        var brandCard = new Border
+        {
+            Child = brandBody,
+            Padding = new Thickness(12, 11),
+            CornerRadius = new CornerRadius(14),
+            Background = Ui.Brush("HeroBrush"),
+            BorderBrush = Ui.Brush("AccentLineBrush"),
+            BorderThickness = new Thickness(1),
+        };
+
+        var top = Ui.VStack(2);
+        top.Children.Add(brandCard);
+        top.Children.Add(Ui.Rule(14, 6));
+
+        string? currentGroup = null;
+        bool firstSection = true;
+        foreach (int sectionIndex in NavOrder)
+        {
+            if (!string.Equals(currentGroup, Sections[sectionIndex].Group, StringComparison.Ordinal))
+            {
+                currentGroup = Sections[sectionIndex].Group;
+                var label = Ui.Overline(currentGroup);
+                label.Margin = new Thickness(10, firstSection ? 0 : 12, 0, 4);
+                top.Children.Add(label);
+            }
+
+            firstSection = false;
+            int target = sectionIndex;
+            var rail = new Border();
+            rail.Classes.Add("rail");
+            rail.Margin = new Thickness(0, 0, 9, 0);
+
+            var itemRow = Ui.HStack(0);
+            itemRow.VerticalAlignment = VerticalAlignment.Center;
+            itemRow.Children.Add(rail);
+            itemRow.Children.Add(Icons.Vector(Sections[sectionIndex].Icon, 15));
+            var titleLabel = new TextBlock
+            {
+                Text = Sections[sectionIndex].Title,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(11, 0, 0, 0),
+            };
+            itemRow.Children.Add(titleLabel);
+
+            var button = new ToggleButton
+            {
+                Content = itemRow,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 1),
+            };
+            button.Classes.Add("nav");
+            ToolTip.SetTip(button, Sections[sectionIndex].Subtitle);
+            button.Click += (_, _) => Go(target);
+            top.Children.Add(button);
+            _navButtons[sectionIndex] = button;
+        }
+
+        var statusBody = Ui.VStack(7);
+        statusBody.Children.Add(Ui.Overline("TARGET"));
+        var dotRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        _statusDot = new Border
+        {
+            Width = 8,
+            Height = 8,
+            CornerRadius = new CornerRadius(4),
+            Background = Ui.Brush("MutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        dotRow.Children.Add(_statusDot);
+        _sideTargetPath = Ui.Mono("Not set", true);
+        _sideTargetPath.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_sideTargetPath, 1);
+        dotRow.Children.Add(_sideTargetPath);
+        statusBody.Children.Add(dotRow);
+        _sideProfile = Ui.Muted("No profile applied", true, 11);
+        statusBody.Children.Add(_sideProfile);
+
+        var statusCard = Ui.Inset(statusBody, new Thickness(14));
+        statusCard.Cursor = new Cursor(StandardCursorType.Hand);
+        ToolTip.SetTip(statusCard, "Open the target folder page");
+        statusCard.PointerPressed += (_, _) => Go(4);
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        grid.Children.Add(top);
+
+        var bottom = Ui.VStack(10);
+        bottom.Children.Add(statusCard);
+        Grid.SetRow(bottom, 2);
+        grid.Children.Add(bottom);
+
+        return Ui.Panel(grid, "sidebar", new Thickness(15));
+    }
+
+    private Control BuildHeader()
+    {
+        var titles = Ui.VStack(0);
+        _pageTitle = Ui.Text(Sections[0].Title, "h1", true);
+        _pageTitle.VerticalAlignment = VerticalAlignment.Center;
+        titles.Children.Add(_pageTitle);
+
+        // Command bar entry point.
+        var searchHint = Ui.HStack(8);
+        searchHint.VerticalAlignment = VerticalAlignment.Center;
+        searchHint.Children.Add(Icons.Vector(Icons.Search, 14, Ui.Brush("MutedBrush")));
+        searchHint.Children.Add(Ui.Muted("Jump to…", false, 12));
+        var keyCap = new Border
+        {
+            Child = Ui.Mono("Ctrl K"),
+            Padding = new Thickness(6, 2),
+            CornerRadius = new CornerRadius(6),
+            Background = Ui.Brush("InsetBrush"),
+            BorderBrush = Ui.Brush("LineStrongBrush"),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        searchHint.Children.Add(keyCap);
+
+        var searchButton = new Button
+        {
+            Content = searchHint,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            MinWidth = 168,
+        };
+        searchButton.Classes.Add("ghost");
+        ToolTip.SetTip(searchButton, "Search pages and packages (Ctrl+K)");
+        searchButton.Click += (_, _) => _ = ShowCommandPaletteAsync();
+
+        _targetChip = new TextBlock
+        {
+            Text = "NO TARGET",
+            Foreground = Ui.Brush("MutedBrush"),
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+            FontSize = 10.5,
+            LineHeight = 15,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _targetChipBorder = new Border
+        {
+            Child = _targetChip,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 7),
+            BorderThickness = new Thickness(1),
+            Background = Ui.Brush("PanelBrush"),
+            BorderBrush = Ui.Brush("LineStrongBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+        };
+        ToolTip.SetTip(_targetChipBorder, "Open the target folder page");
+        _targetChipBorder.PointerPressed += (_, _) => Go(4);
+
+        Button deploy = Ui.BusyBtn("Deploy all", LoadAllAsync, "soft", "Deploy every enabled package in load order (Ctrl+D).");
+        Button add = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
+            "Import a package, fetch a direct download link, or build a mod from your own files.", Icons.Import);
+
+        var busyBody = Ui.HStack(8);
+        busyBody.VerticalAlignment = VerticalAlignment.Center;
+        busyBody.Children.Add(new ProgressBar
+        {
+            IsIndeterminate = true,
+            Width = 48,
+            Height = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        _busyText = Ui.Muted("Working…", false, 11);
+        _busyText.VerticalAlignment = VerticalAlignment.Center;
+        busyBody.Children.Add(_busyText);
+        _busyPill = new Border
+        {
+            Child = busyBody,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 7),
+            BorderThickness = new Thickness(1),
+            Background = Ui.Brush("AccentSoftBrush"),
+            BorderBrush = Ui.Brush("AccentLineBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+        };
+
+        var actions = Ui.HStack(9);
+        actions.VerticalAlignment = VerticalAlignment.Center;
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        actions.Children.Add(_busyPill);
+        actions.Children.Add(searchButton);
+        actions.Children.Add(_targetChipBorder);
+        actions.Children.Add(deploy);
+        actions.Children.Add(add);
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+        };
+        grid.Children.Add(titles);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        var rule = Ui.Rule(14, 12);
+        Grid.SetRow(rule, 1);
+        Grid.SetColumnSpan(rule, 2);
+        grid.Children.Add(rule);
+        return grid;
+    }
+
+    // -------------------------------------------------------------- shortcuts
+    private void SetupShortcuts()
+    {
+        AddHandler(KeyDownEvent, OnGlobalKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private async void OnGlobalKeyDown(object? sender, KeyEventArgs args)
+    {
+        bool control = args.KeyModifiers.HasFlag(KeyModifiers.Control);
+        if (control && args.Key == Key.K)
+        {
+            args.Handled = true;
+            await ShowCommandPaletteAsync();
+            return;
+        }
+
+        if (control && args.Key == Key.F)
+        {
+            args.Handled = true;
+            Go(1);
+            Dispatcher.UIThread.Post(() => _search?.Focus(), DispatcherPriority.Input);
+            return;
+        }
+
+        if (control && args.Key == Key.D)
+        {
+            args.Handled = true;
+            await LoadAllAsync();
+            return;
+        }
+
+        if (control)
+        {
+            int digit = (int)args.Key - (int)Key.D1;
+            if (digit >= 0 && digit < NavOrder.Length)
+            {
+                args.Handled = true;
+                Go(NavOrder[digit]);
+                return;
+            }
+        }
+
+        if (args.Key == Key.F5)
+        {
+            args.Handled = true;
+            await LoadAllAsync();
+        }
     }
 
     private void SetupDragDrop()
@@ -135,203 +490,6 @@ public partial class MainWindow : Window
         });
     }
 
-    // ------------------------------------------------------------------- shell
-    private void BuildUi()
-    {
-        RootGrid.ColumnDefinitions = new ColumnDefinitions("252,*");
-
-        Border sidebar = BuildSidebar();
-        Grid.SetColumn(sidebar, 0);
-        RootGrid.Children.Add(sidebar);
-
-        var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        Control header = BuildHeader();
-        Grid.SetRow(header, 0);
-        content.Children.Add(header);
-
-        _pageHost = new ContentControl
-        {
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-        };
-        Grid.SetRow(_pageHost, 1);
-        content.Children.Add(_pageHost);
-        content.Margin = new Thickness(20, 0, 0, 0);
-        Grid.SetColumn(content, 1);
-        RootGrid.Children.Add(content);
-
-        _pageBuilders[0] = BuildOverviewPage;
-        _pageBuilders[1] = BuildLibraryPage;
-        _pageBuilders[2] = BuildOrderPage;
-        _pageBuilders[3] = BuildProfilesPage;
-        _pageBuilders[4] = BuildTargetPage;
-        _pageBuilders[5] = BuildHistoryPage;
-        _pageBuilders[6] = BuildSettingsPage;
-    }
-
-    private Border BuildSidebar()
-    {
-        var brandText = Ui.VStack(3);
-        brandText.Children.Add(Ui.Text("VI Mod Manager", null, false, 16.5, FontWeight.Bold));
-        var versionBadge = Ui.Badge($"{AppInfo.DisplayVersion} · {AppInfo.Channel}", "accent");
-        versionBadge.Margin = new Thickness(0, 2, 0, 0);
-        versionBadge.HorizontalAlignment = HorizontalAlignment.Left;
-        brandText.Children.Add(versionBadge);
-        brandText.VerticalAlignment = VerticalAlignment.Center;
-
-        var brand = Ui.HStack(12);
-        brand.Children.Add(Icons.LogoMark(46));
-        brand.Children.Add(brandText);
-
-        var top = Ui.VStack(6);
-        top.Children.Add(brand);
-        top.Children.Add(Ui.Rule(14, 10));
-        var navLabel = Ui.Overline("WORKSPACE");
-        navLabel.Margin = new Thickness(6, 0, 0, 4);
-        top.Children.Add(navLabel);
-
-        for (int position = 0; position < Sections.Length; position++)
-        {
-            int target = position;
-            var itemRow = Ui.HStack(11);
-            itemRow.VerticalAlignment = VerticalAlignment.Center;
-            itemRow.Children.Add(Icons.Vector(Sections[position].Icon, 15));
-            itemRow.Children.Add(new TextBlock
-            {
-                Text = Sections[position].Title,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-
-            var button = new ToggleButton
-            {
-                Content = itemRow,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                VerticalContentAlignment = VerticalAlignment.Center,
-            };
-            button.Classes.Add("nav");
-            button.Click += (_, _) => Go(target);
-            top.Children.Add(button);
-            _navButtons.Add(button);
-        }
-
-        var statusBody = Ui.VStack(9);
-        statusBody.Children.Add(Ui.Kicker("DEPLOYMENT TARGET"));
-        var dotRow = Ui.HStack(8);
-        _statusDot = new Border
-        {
-            Width = 9,
-            Height = 9,
-            CornerRadius = new CornerRadius(5),
-            Background = Ui.Brush("MutedBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        dotRow.Children.Add(_statusDot);
-        dotRow.Children.Add(Ui.Muted("Active folder", false, 11.5));
-        statusBody.Children.Add(dotRow);
-        _sideTargetPath = Ui.Mono("Not set", true);
-        statusBody.Children.Add(_sideTargetPath);
-        statusBody.Children.Add(Ui.Rule(2, 2));
-        _sideProfile = Ui.Muted("No profile applied", true, 11.5);
-        statusBody.Children.Add(_sideProfile);
-        statusBody.Children.Add(Ui.Btn("Configure target →", () => Go(4), "link"));
-        var localOnly = Ui.Muted("Local only · no telemetry", false, 10.5);
-        localOnly.Margin = new Thickness(0, 6, 0, 0);
-        statusBody.Children.Add(localOnly);
-
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        grid.Children.Add(top);
-        var status = Ui.Inset(statusBody, new Thickness(15));
-        Grid.SetRow(status, 2);
-        grid.Children.Add(status);
-
-        return Ui.Panel(grid, "sidebar", new Thickness(16));
-    }
-
-    private Control BuildHeader()
-    {
-        var titles = Ui.VStack(4);
-        _pageKicker = Ui.Kicker("WORKSPACE");
-        _pageTitle = Ui.Text(Sections[0].Title, "h1", true);
-        _pageSub = Ui.Muted(Sections[0].Subtitle, true, 12.5);
-        titles.Children.Add(_pageKicker);
-        titles.Children.Add(_pageTitle);
-        titles.Children.Add(_pageSub);
-
-        _targetChip = new TextBlock
-        {
-            Text = "NO TARGET",
-            Foreground = Ui.Brush("MutedBrush"),
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
-            FontSize = 11,
-            LineHeight = 15,
-            FontWeight = FontWeight.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        _targetChipBorder = new Border
-        {
-            Child = _targetChip,
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(12, 7),
-            BorderThickness = new Thickness(1),
-            Background = Ui.Brush("PanelBrush"),
-            BorderBrush = Ui.Brush("LineStrongBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-        _targetChipBorder.PointerPressed += (_, _) => Go(4);
-
-        Button deploy = Ui.BusyBtn("Deploy all", LoadAllAsync, "soft", "Deploy every enabled package in load order.");
-        Button import = Ui.BusyBtn("Import", ImportAsync, "primary", "Import ZIP package, folder or single file.");
-
-        var busyBody = Ui.HStack(8);
-        busyBody.VerticalAlignment = VerticalAlignment.Center;
-        busyBody.Children.Add(new ProgressBar
-        {
-            IsIndeterminate = true,
-            Width = 52,
-            Height = 4,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        _busyText = Ui.Muted("Working…", false, 11.5);
-        _busyText.VerticalAlignment = VerticalAlignment.Center;
-        busyBody.Children.Add(_busyText);
-        _busyPill = new Border
-        {
-            Child = busyBody,
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(12, 7),
-            BorderThickness = new Thickness(1),
-            Background = Ui.Brush("AccentSoftBrush"),
-            BorderBrush = Ui.Brush("AccentLineBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            IsVisible = false,
-        };
-
-        var actions = Ui.HStack(10);
-        actions.VerticalAlignment = VerticalAlignment.Center;
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        actions.Children.Add(_busyPill);
-        actions.Children.Add(_targetChipBorder);
-        actions.Children.Add(deploy);
-        actions.Children.Add(import);
-
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
-        };
-        grid.Children.Add(titles);
-        Grid.SetColumn(actions, 1);
-        grid.Children.Add(actions);
-
-        var rule = Ui.Rule(12, 14);
-        Grid.SetRow(rule, 1);
-        Grid.SetColumnSpan(rule, 2);
-        grid.Children.Add(rule);
-        return grid;
-    }
-
     private void BeginBusy(string message)
     {
         _busyCount++;
@@ -352,8 +510,14 @@ public partial class MainWindow : Window
         Cursor = new Cursor(StandardCursorType.Arrow);
     }
 
+    // ------------------------------------------------------------ navigation
     private void Go(int index)
     {
+        if (index < 0 || index >= Sections.Length)
+        {
+            return;
+        }
+
         if (!_pages.TryGetValue(index, out Control? page))
         {
             if (!_pageBuilders.TryGetValue(index, out Func<Control>? buildPage))
@@ -367,15 +531,14 @@ public partial class MainWindow : Window
 
         _pageIndex = index;
         _pageHost.Content = page;
-        for (int position = 0; position < _navButtons.Count; position++)
+        foreach (var (sectionIndex, button) in _navButtons)
         {
-            _navButtons[position].IsChecked = position == index;
+            button.IsChecked = sectionIndex == index;
         }
 
-        _pageKicker.Text = "VI MOD MANAGER";
         _pageTitle.Text = Sections[index].Title;
-        _pageSub.Text = Sections[index].Subtitle;
 
+        AnimatePage(page);
         RefreshTarget();
 
         switch (index)
@@ -398,6 +561,15 @@ public partial class MainWindow : Window
             case 6:
                 RefreshSettings();
                 break;
+            case 7:
+                RefreshAssets();
+                break;
+        }
+
+        if (Settings.RememberLastPage && Settings.LastPage != index)
+        {
+            Settings.LastPage = index;
+            _services.Settings.Save();
         }
 
         if (IsLoaded)
@@ -406,7 +578,22 @@ public partial class MainWindow : Window
         }
     }
 
-    // ----------------------------------------------------------------- refresh
+    private static void AnimatePage(Control page)
+    {
+        page.Transitions = new Transitions
+        {
+            new DoubleTransition
+            {
+                Property = OpacityProperty,
+                Duration = TimeSpan.FromMilliseconds(160),
+                Easing = new CubicEaseOut(),
+            },
+        };
+        page.Opacity = 0;
+        Dispatcher.UIThread.Post(() => page.Opacity = 1, DispatcherPriority.Background);
+    }
+
+    // ------------------------------------------------------------- refresh
     private void RefreshAll()
     {
         if (_pages.ContainsKey(0)) RefreshOverview();
@@ -415,6 +602,7 @@ public partial class MainWindow : Window
         if (_pages.ContainsKey(3)) RefreshProfiles();
         if (_pages.ContainsKey(5)) RefreshHistory();
         if (_pages.ContainsKey(6)) RefreshSettings();
+        if (_pages.ContainsKey(7)) RefreshAssets();
         RefreshTarget();
         RefreshSidebarProfile();
         Dispatcher.UIThread.Post(ApplyFontScale, DispatcherPriority.Render);
@@ -433,13 +621,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private static T Spaced<T>(T control, double right = 10, double bottom = 6) where T : Control
+    internal static T Spaced<T>(T control, double right = 10, double bottom = 6) where T : Control
     {
         control.Margin = new Thickness(0, 0, right, bottom);
         return control;
     }
 
-    private static (Border Card, StackPanel Body) SectionCard(string title, string? subtitle = null)
+    internal static (Border Card, StackPanel Body) SectionCard(string title, string? subtitle = null)
     {
         var body = Ui.VStack(12);
         body.Children.Add(Ui.SectionHeader(title, subtitle));
@@ -447,16 +635,48 @@ public partial class MainWindow : Window
         return (card, body);
     }
 
-    private static ScrollViewer PageScroller(Control content) => new()
+    /// <summary>
+    /// A page scroller whose bottom breathing room lives inside the scrolled content. Padding on the
+    /// ScrollViewer itself is not part of the scrollable extent, which is what used to clip the last
+    /// card so it could never be scrolled fully into view.
+    /// </summary>
+    internal static ScrollViewer PageScroller(Control content)
     {
-        Content = content,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        Padding = new Thickness(2, 2, 12, 24),
-    };
+        var host = new Border
+        {
+            Child = content,
+            Padding = new Thickness(0, 14, 10, 34),
+        };
 
-    private void ApplyFontScale()
+        return new ScrollViewer
+        {
+            Content = host,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+    }
+
+    internal void ApplyDensity()
     {
-        double scale = Math.Clamp(_services.Settings.Current.FontSize, 10, 16) / 13d;
+        RootGrid.Classes.Set("compact", string.Equals(Settings.Density, "Compact", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void ToggleDensity()
+    {
+        Settings.Density = string.Equals(Settings.Density, "Compact", StringComparison.OrdinalIgnoreCase)
+            ? "Comfortable"
+            : "Compact";
+        _services.Settings.Save();
+        ApplyDensity();
+        if (_pages.ContainsKey(6))
+        {
+            RefreshSettings();
+        }
+    }
+
+    internal void ApplyFontScale()
+    {
+        double scale = Math.Clamp(Settings.FontSize, 10, 16) / 13d;
         var controls = new List<Control>();
         var pending = new Stack<Visual>();
         pending.Push(RootGrid);
@@ -481,6 +701,13 @@ public partial class MainWindow : Window
             {
                 _baseFontSizes.Add(control, size);
             }
+
+            // Line height must scale with the font, otherwise descenders are clipped as text grows.
+            if (control is TextBlock block && !double.IsNaN(block.LineHeight)
+                && !_baseLineHeights.ContainsKey(control))
+            {
+                _baseLineHeights.Add(control, block.LineHeight);
+            }
         }
 
         foreach (Control control in controls)
@@ -488,6 +715,11 @@ public partial class MainWindow : Window
             if (_baseFontSizes.TryGetValue(control, out double size))
             {
                 SetFontSize(control, size * scale);
+            }
+
+            if (control is TextBlock block && _baseLineHeights.TryGetValue(control, out double lineHeight))
+            {
+                block.LineHeight = lineHeight * scale;
             }
         }
     }

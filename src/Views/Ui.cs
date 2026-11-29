@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -125,6 +126,8 @@ internal static class Ui
         var button = new Button { Content = text };
         AddClasses(button, "icon " + classes);
         ToolTip.SetTip(button, tip);
+        AutomationProperties.SetName(button, tip);
+        AutomationProperties.SetHelpText(button, tip);
         button.Click += (_, _) => click();
         return button;
     }

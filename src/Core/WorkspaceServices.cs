@@ -32,6 +32,8 @@ public interface IDeploymentService
     string? RecoveryWarning { get; }
     bool HasCorruptJournal { get; }
     void AcknowledgeCorruptJournal();
+    DeploymentPlan Plan(ModRecord mod, string targetDir);
+    List<(ModRecord Mod, DeploymentPlan Plan)> PlanAll(string targetDir);
     Task<int> DeployAsync(ModRecord mod, string targetDir);
     Task<LoadOutcome> DeploySelectedAsync(ModRecord mod, string targetDir);
     Task<LoadSummary> DeployAllAsync(string targetDir);
@@ -116,6 +118,8 @@ internal sealed class DeploymentService : IDeploymentService
     public string? RecoveryWarning => _manager.RecoveryWarning;
     public bool HasCorruptJournal => _manager.HasCorruptJournal;
     public void AcknowledgeCorruptJournal() => _manager.AcknowledgeCorruptJournal();
+    public DeploymentPlan Plan(ModRecord mod, string targetDir) => _manager.BuildPlan(mod, targetDir);
+    public List<(ModRecord Mod, DeploymentPlan Plan)> PlanAll(string targetDir) => _manager.BuildPlanAll(targetDir);
     public Task<int> DeployAsync(ModRecord mod, string targetDir) => _manager.InstallAsync(mod, targetDir);
     public Task<LoadOutcome> DeploySelectedAsync(ModRecord mod, string targetDir) => _manager.LoadModAsync(mod, targetDir);
     public Task<LoadSummary> DeployAllAsync(string targetDir) => _manager.LoadAllAsync(targetDir);

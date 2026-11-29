@@ -1,8 +1,13 @@
+using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using ViModManager.Core;
 
 namespace ViModManager.Views;
 
@@ -14,7 +19,7 @@ public static class Dialogs
         body.Children.Add(Body(message));
         var close = Ui.Btn("OK", dialog.Close, "primary");
         close.HorizontalAlignment = HorizontalAlignment.Right;
-        close.MinWidth = 96;
+        close.MinWidth = 104;
         body.Children.Add(close);
         await dialog.ShowDialog(owner);
     }
@@ -61,44 +66,176 @@ public static class Dialogs
         buttons.Children.Add(accept);
         body.Children.Add(buttons);
 
+        dialog.Opened += (_, _) =>
+        {
+            field.Focus();
+            field.SelectAll();
+        };
+
+        field.KeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Enter)
+            {
+                return;
+            }
+
+            args.Handled = true;
+            result = field.Text;
+            dialog.Close();
+        };
+
         await dialog.ShowDialog(owner);
         return result;
+    }
+
+    /// <summary>
+    /// Shows a compact pre-deploy plan. Deploy stays disabled while any blocker exists, so a
+    /// blocked plan cannot be acknowledged into a write.
+    /// </summary>
+    public static async Task<bool> DeployPlan(Window owner, string title, DeploymentPlan plan)
+    {
+        var (dialog, body) = Create(owner, title);
+        body.Children.Add(Ui.Text(
+            $"{plan.AddCount} add · {plan.ReplaceCount} replace · {FormatBytes(plan.BytesToWrite)} to write · " +
+            $"{FormatBytes(plan.BytesToBackup)} to back up",
+            "stat"));
+
+        var rows = new StackPanel { Spacing = 5 };
+        foreach (var entry in plan.Entries.Take(40))
+        {
+            var row = Ui.HStack(10);
+            var badge = Ui.Text(entry.Action.ToUpperInvariant(), "kicker");
+            badge.MinWidth = 56;
+            row.Children.Add(badge);
+            row.Children.Add(Ui.Mono(entry.Destination, wrap: true));
+            rows.Children.Add(row);
+        }
+
+        if (plan.Entries.Count > 40)
+        {
+            rows.Children.Add(Ui.Muted($"+ {plan.Entries.Count - 40} more file(s)"));
+        }
+
+        body.Children.Add(new ScrollViewer
+        {
+            Content = rows,
+            MaxHeight = 240,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        });
+
+        foreach (string warning in plan.Warnings.Take(6))
+        {
+            body.Children.Add(Ui.Text("! " + warning, "muted", wrap: true));
+        }
+
+        foreach (string blocker in plan.Blockers.Take(6))
+        {
+            body.Children.Add(Ui.Text("× " + blocker, "danger", wrap: true));
+        }
+
+        bool confirmed = false;
+        var buttons = Ui.HStack(10);
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        buttons.Children.Add(Ui.Btn("Cancel", dialog.Close, "ghost"));
+        var accept = Ui.Btn("Deploy", () =>
+        {
+            confirmed = true;
+            dialog.Close();
+        }, "primary");
+        accept.IsEnabled = plan.CanDeploy;
+        buttons.Children.Add(accept);
+        body.Children.Add(buttons);
+
+        await dialog.ShowDialog(owner);
+        return confirmed;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024)
+        {
+            return $"{bytes / (1024.0 * 1024 * 1024):0.##} GiB";
+        }
+
+        if (bytes >= 1024L * 1024)
+        {
+            return $"{bytes / (1024.0 * 1024):0.##} MiB";
+        }
+
+        return $"{bytes} B";
     }
 
     private static (Window Dialog, StackPanel Body) Create(Window owner, string title)
     {
         var body = new StackPanel { Spacing = 16 };
-        var header = Ui.VStack(6);
+
+        var header = Ui.VStack(5);
+        header.Children.Add(Ui.Kicker("VI MOD MANAGER"));
         header.Children.Add(Ui.Text(title, "h2", true));
-        header.Children.Add(Ui.AccentRule(2, 0));
+        header.Children.Add(Ui.AccentRule(3, 0));
         body.Children.Add(header);
 
         var card = new Border
         {
             Child = body,
-            Margin = new Thickness(16),
+            Margin = new Thickness(18),
+            Padding = new Thickness(22),
+            CornerRadius = new CornerRadius(18),
+            Background = Ui.Brush("PanelBrush"),
+            BorderBrush = Ui.Brush("LineBrush"),
+            BorderThickness = new Thickness(1),
+            BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetX = 0,
+                OffsetY = 24,
+                Blur = 64,
+                Spread = 0,
+                Color = Color.Parse("#66000000"),
+            }),
         };
-        card.Classes.Add("panel-soft");
 
         var dialog = new Window
         {
             Title = title,
-            Width = 490,
+            Width = 520,
+            MaxHeight = 720,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false,
             Background = Ui.Brush("BgBrush"),
+            FontSize = 13,
             Content = card,
         };
+
+        dialog.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Escape)
+            {
+                args.Handled = true;
+                dialog.Close();
+            }
+        };
+
         return (dialog, body);
     }
 
-    private static TextBlock Body(string message) => new()
+    private static Control Body(string message)
     {
-        Text = message,
-        TextWrapping = TextWrapping.Wrap,
-        Foreground = Ui.Brush("TextBrush"),
-        LineHeight = 20,
-    };
+        var text = new TextBlock
+        {
+            Text = message,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Ui.Brush("TextBrush"),
+            FontSize = 13,
+            LineHeight = 21,
+        };
+
+        return new ScrollViewer
+        {
+            Content = text,
+            MaxHeight = 420,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+    }
 }

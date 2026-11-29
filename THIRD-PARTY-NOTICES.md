@@ -10,7 +10,18 @@ VI Mod Manager is licensed under the MIT License in [LICENSE](LICENSE). The appl
 | HarfBuzzSharp and HarfBuzzSharp.NativeAssets.Win32 | 8.3.1.1 | MIT | [SkiaSharp repository](https://github.com/mono/SkiaSharp) |
 | SkiaSharp and SkiaSharp.NativeAssets.Win32 | 2.88.9 | MIT | [SkiaSharp license](https://github.com/mono/SkiaSharp/blob/main/LICENSE.txt) |
 | MicroCom.Runtime | 0.11.0 | MIT | [MicroCom](https://github.com/kekekeks/MicroCom) |
+| SharpCompress | 0.50.12 | MIT | [SharpCompress](https://github.com/adamhathcock/sharpcompress) |
 | Tmds.DBus.Protocol | 0.21.3 | MIT | [Tmds.DBus](https://github.com/tmds/Tmds.DBus) |
+
+## Related projects (not bundled)
+
+The following project is credited as an upstream reference for public format documentation. **No code, binaries, assets or keys from it are included, linked, or called by VI Mod Manager.**
+
+| Project | Author | Licence | Relationship |
+| --- | --- | --- | --- |
+| [PercyStar](https://github.com/rpatty-dev/PercyStar) — clean-room RPF9 (`9FPR`) explorer | rpatty-dev | See the upstream repository (copyleft); no code is reused here | Independent external tool, credited for format research only |
+
+If you later vendor or link any part of an upstream project, its licence terms apply to that code and this notice must be updated — a copyleft licence is not compatible with redistributing that code under this project's MIT licence without following its terms.
 
 ## Runtime and build components
 

@@ -16,6 +16,9 @@ namespace ViModManager.Views;
 
 public partial class MainWindow
 {
+    private const string SortByOrder = "Load order";
+    private string _sortOrder = SortByOrder;
+
     private Control BuildLibraryPage()
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,3*") };
@@ -37,17 +40,25 @@ public partial class MainWindow
 
         var filters = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnDefinitions = new ColumnDefinitions("*,*,*"),
             Margin = new Thickness(0, 10, 0, 0),
         };
         _typeFilter = Ui.Drop(ModClassifier.AllKinds, "All", value => { _kindFilter = value; RefreshLibrary(); });
         _statusFilter = Ui.Drop(new[] { "All", "Enabled", "Disabled", "Deployed", "Not deployed" }, "All",
             value => { _statusFilterValue = value; RefreshLibrary(); });
-        _typeFilter.Margin = new Thickness(0, 0, 5, 0);
-        _statusFilter.Margin = new Thickness(5, 0, 0, 0);
+        var sort = Ui.Drop(new[] { SortByOrder, "Name", "Size" }, _sortOrder, value =>
+        {
+            _sortOrder = value;
+            RefreshLibrary();
+        });
+        _typeFilter.Margin = new Thickness(0, 0, 4, 0);
+        _statusFilter.Margin = new Thickness(4, 0, 4, 0);
+        sort.Margin = new Thickness(4, 0, 0, 0);
         filters.Children.Add(_typeFilter);
         Grid.SetColumn(_statusFilter, 1);
         filters.Children.Add(_statusFilter);
+        Grid.SetColumn(sort, 2);
+        filters.Children.Add(sort);
         Grid.SetRow(filters, 2);
         leftGrid.Children.Add(filters);
 
@@ -62,14 +73,15 @@ public partial class MainWindow
         leftGrid.Children.Add(listScroll);
 
         var importRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        var addFiles = Ui.BusyBtn("Import files", ImportAsync, "soft chip", "Import ZIP, folder or single asset.");
-        addFiles.HorizontalAlignment = HorizontalAlignment.Stretch;
-        addFiles.Margin = new Thickness(0, 0, 5, 0);
+        var addMods = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary chip",
+            "Import files, fetch a download link, or create a package.", Icons.Import);
+        addMods.HorizontalAlignment = HorizontalAlignment.Stretch;
+        addMods.Margin = new Thickness(0, 0, 5, 0);
         var addFolder = Ui.BusyBtn("Import folder", ImportFolderAsync, "ghost chip", "Pack an unpacked folder.");
         addFolder.HorizontalAlignment = HorizontalAlignment.Stretch;
         addFolder.Margin = new Thickness(5, 0, 0, 0);
         Grid.SetColumn(addFolder, 1);
-        importRow.Children.Add(addFiles);
+        importRow.Children.Add(addMods);
         importRow.Children.Add(addFolder);
         Grid.SetRow(importRow, 4);
         leftGrid.Children.Add(importRow);
@@ -115,6 +127,13 @@ public partial class MainWindow
             $"{mod.Name} {mod.Author} {mod.Description} {mod.Version} {mod.Kind}"
                 .ToLowerInvariant().Contains(query, StringComparison.Ordinal)).ToList();
 
+        filtered = _sortOrder switch
+        {
+            "Name" => filtered.OrderBy(mod => mod.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
+            "Size" => filtered.OrderByDescending(ModSize).ToList(),
+            _ => filtered,
+        };
+
         if (filtered.All(mod => mod.Id != _selectedModId))
         {
             _selectedModId = filtered.FirstOrDefault()?.Id;
@@ -131,8 +150,8 @@ public partial class MainWindow
             var emptyCard = Ui.VStack(8);
             emptyCard.Children.Add(Ui.Muted(
                 all.Count == 0
-                    ? "Your library is empty. Import a ZIP package, folder, or single file to get started."
-                    : "No packages match your active search or filters.", true));
+                    ? "Library is empty. Import a package or a single file."
+                    : "No packages match the filters.", true));
             _modCards.Children.Add(Ui.Inset(emptyCard, new Thickness(14)));
         }
 
@@ -165,6 +184,7 @@ public partial class MainWindow
             meta.Add(mod.Author);
         }
 
+        meta.Add(PackageFetcher.FormatBytes(ModSize(mod)));
         meta.Add(_viewModel.DeployableSummary(mod));
         body.Children.Add(Ui.Muted(string.Join(" · ", meta), true, 11.5));
 
@@ -220,13 +240,11 @@ public partial class MainWindow
         var mod = _viewModel.Get(_selectedModId);
         if (mod is null)
         {
-            var empty = Ui.VStack(12);
-            empty.Children.Add(Ui.Kicker("PACKAGE LIBRARY"));
-            empty.Children.Add(Ui.Display("Nothing selected"));
-            empty.Children.Add(Ui.Muted(
-                "Select a package on the left to review its details, edit configuration values, or deploy it into your target folder.", true));
+            var empty = Ui.VStack(10);
+            empty.Children.Add(Ui.H2("No package selected"));
             var btns = Ui.HStack(10);
-            btns.Children.Add(Ui.BusyBtn("Import files", ImportAsync, "primary"));
+            btns.Children.Add(Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
+                "Import files, fetch a download link, or create a package.", Icons.Import));
             btns.Children.Add(Ui.BusyBtn("Import folder", ImportFolderAsync, "ghost"));
             empty.Children.Add(btns);
             _detailPanel.Children.Add(Ui.Panel(empty, "panel-accent"));
@@ -248,16 +266,32 @@ public partial class MainWindow
 
         _detailPanel.Children.Add(BuildDetailHeader(mod, values.Count));
         _detailPanel.Children.Add(BuildOverviewCard(mod, target));
-        _detailPanel.Children.Add(BuildVariablesCard(mod, values, target));
+
+        var warnings = _viewModel.RequirementWarnings(mod);
+        if (warnings.Count > 0)
+        {
+            _detailPanel.Children.Add(BuildRequirementsCard(warnings));
+        }
+
+        // A package with no declared schema and no saved values has nothing to configure, so the
+        // editor is hidden instead of offering a confusing "add entry" box for a raw file.
+        var schema = _viewModel.SchemaFor(mod);
+        if (schema.Count > 0 || values.Count > 0)
+        {
+            _detailPanel.Children.Add(BuildVariablesCard(mod, values, target));
+        }
+
         _detailPanel.Children.Add(BuildFilesCard(mod));
     }
 
     private Border BuildDetailHeader(ModRecord mod, int variableCount)
     {
-        var body = Ui.VStack(12);
-        body.Children.Add(Ui.Kicker($"{mod.Kind.ToUpperInvariant()} PACKAGE"));
+        var body = Ui.VStack(10);
         body.Children.Add(Ui.Display(mod.Name));
-        body.Children.Add(Ui.Muted(mod.Description, true));
+        if (!string.IsNullOrWhiteSpace(mod.Description) && mod.Description != "No description provided.")
+        {
+            body.Children.Add(Ui.Muted(mod.Description, true, 12.5));
+        }
 
         var badges = new WrapPanel();
         badges.Children.Add(Ui.Badge(mod.Installed ? "Deployed" : "In library", mod.Installed ? "good" : null));
@@ -278,6 +312,8 @@ public partial class MainWindow
         actions.Children.Add(Spaced(Ui.Btn(mod.Enabled ? "Disable" : "Enable", () => ToggleSelected(mod), "ghost chip")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Rename", () => RenameAsync(mod), "ghost chip")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Verify hash", () => VerifySelectedAsync(mod), "ghost chip")));
+        actions.Children.Add(Spaced(Ui.Btn("Show file", () => RevealInExplorer(Path.Combine(_services.ModsDir, mod.Package)),
+            "ghost chip", "Reveal the package archive in File Explorer")));
         if (mod.Installed)
         {
             actions.Children.Add(Spaced(Ui.BusyBtn("Unload", () => UnloadAsync(mod), "soft chip")));
@@ -291,7 +327,7 @@ public partial class MainWindow
 
     private Border BuildOverviewCard(ModRecord mod, string? target)
     {
-        var (card, body) = SectionCard("Package details", "Metadata and deployment fingerprint");
+        var (card, body) = SectionCard("Package details");
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("140,*"),
@@ -308,12 +344,31 @@ public partial class MainWindow
         return card;
     }
 
+    private Border BuildRequirementsCard(IReadOnlyList<string> warnings)
+    {
+        var (card, body) = SectionCard("Dependency & version notes");
+        body.Children.Add(Ui.Muted(
+            "Advisory only: nothing is installed, downloaded or executed from these declarations.",
+            true, 11));
+        foreach (string warning in warnings.Take(12))
+        {
+            var row = Ui.HStack(8);
+            row.Children.Add(Ui.Badge("!", "warn"));
+            row.Children.Add(Ui.Muted(warning, true, 11.5));
+            body.Children.Add(row);
+        }
+
+        if (warnings.Count > 12)
+        {
+            body.Children.Add(Ui.Muted($"+{warnings.Count - 12} more", true, 11));
+        }
+
+        return card;
+    }
+
     private Border BuildVariablesCard(ModRecord mod, Dictionary<string, string> values, string? target)
     {
-        var (card, body) = SectionCard("Configuration values", "Saved locally and written on deploy when configured.");
-        body.Children.Add(Ui.Muted(target is null
-            ? $"Values stay saved in your library. Add \"config\": {{\"file\": \"...\"}} to {Packages.ManifestFileName} to export them as JSON on deploy."
-            : $"Values save locally and write to \"{target}\" inside your target folder on deploy.", true));
+        var (card, body) = SectionCard("Configuration values");
 
         _fieldReaders.Clear();
         _customRows.Clear();
@@ -331,8 +386,7 @@ public partial class MainWindow
         }
         else
         {
-            body.Children.Add(Ui.Muted(
-                "This package declares no typed schema. You can still attach custom key/value entries below.", true));
+            body.Children.Add(Ui.Muted("No declared schema — use custom entries below.", true));
         }
 
         body.Children.Add(Ui.Rule(6, 2));
@@ -363,7 +417,7 @@ public partial class MainWindow
 
     private Border BuildFilesCard(ModRecord mod)
     {
-        var (card, body) = SectionCard("Deployable files", "All destinations resolve safely inside the target folder.");
+        var (card, body) = SectionCard("Deployable files");
         List<PackageFile> files;
         try
         {
@@ -475,6 +529,19 @@ public partial class MainWindow
         Grid.SetColumn(input, 1);
         row.Children.Add(input);
         parent.Children.Add(Ui.Inset(row, new Thickness(16, 12)));
+    }
+
+    private long ModSize(ModRecord mod)
+    {
+        try
+        {
+            var info = new FileInfo(Path.Combine(_services.ModsDir, mod.Package));
+            return info.Exists ? info.Length : 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private static decimal SafeDecimal(double? value, double fallback)
