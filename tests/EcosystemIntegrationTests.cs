@@ -15,13 +15,13 @@ using Xunit;
 namespace ViModManager.Tests;
 
 /// <summary>Offline coverage for v0.4 link handoff, asset-free modpacks and read-only link checks.</summary>
-public sealed class Phase1Tests : IDisposable
+public sealed class EcosystemIntegrationTests : IDisposable
 {
     private readonly string _root;
 
-    public Phase1Tests()
+    public EcosystemIntegrationTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "vimm-phase1-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Combine(Path.GetTempPath(), "vimm-eco-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
 

@@ -10,16 +10,16 @@ using Xunit;
 namespace ViModManager.Tests;
 
 /// <summary>
-/// Phase 3: opt-in library deduplication and file-only script management. Both features stay
-/// inside the private library or the folder the user already selected as the deployment target.
+/// Opt-in library deduplication and file-only script management. Both features stay inside the
+/// private library or the folder the user already selected as the deployment target.
 /// </summary>
-public sealed class Phase3Tests : IDisposable
+public sealed class LibraryAndScriptTests : IDisposable
 {
     private readonly string _root;
 
-    public Phase3Tests()
+    public LibraryAndScriptTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "vimm-phase3-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Combine(Path.GetTempPath(), "vimm-library-script-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
 

@@ -12,16 +12,16 @@ using Xunit;
 namespace ViModManager.Tests;
 
 /// <summary>
-/// Phase 2: conditional variants, safe FOMOD previewing, manifest linting and per-file conflict
-/// overrides. No package bytes are inspected beyond the declared manifest and FOMOD XML.
+/// Conditional variants, safe FOMOD previewing, manifest linting and per-file conflict overrides.
+/// No package bytes are inspected beyond the declared manifest and FOMOD XML.
 /// </summary>
-public sealed class Phase2Tests : IDisposable
+public sealed class ConditionalInstallTests : IDisposable
 {
     private readonly string _root;
 
-    public Phase2Tests()
+    public ConditionalInstallTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "vimm-phase2-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Combine(Path.GetTempPath(), "vimm-conditional-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
 

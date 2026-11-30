@@ -9,16 +9,16 @@ using Xunit;
 namespace ViModManager.Tests;
 
 /// <summary>
-/// Phase 4: declarative, IP-safe interoperability. Custom adapters are data-only extension
-/// labels, and container support stops at whole-file inventory. No archive is opened here.
+/// Declarative, IP-safe interoperability. Custom adapters are data-only extension labels, and
+/// container support stops at whole-file inventory. No archive is opened here.
 /// </summary>
-public sealed class Phase4Tests : IDisposable
+public sealed class OpaqueContainerTests : IDisposable
 {
     private readonly string _root;
 
-    public Phase4Tests()
+    public OpaqueContainerTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "vimm-phase4-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Combine(Path.GetTempPath(), "vimm-opaque-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
 

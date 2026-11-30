@@ -9,16 +9,16 @@ using Xunit;
 namespace ViModManager.Tests;
 
 /// <summary>
-/// Phase 5: saved script sets on top of the file-only .asi control. Every action is an explicit
-/// rename of user-supplied files; no loader, process change or script payload is involved.
+/// Saved script sets on top of the file-only .asi control. Every action is an explicit rename of
+/// user-supplied files; no loader, process change or script payload is involved.
 /// </summary>
-public sealed class Phase5Tests : IDisposable
+public sealed class ScriptSetTests : IDisposable
 {
     private readonly string _root;
 
-    public Phase5Tests()
+    public ScriptSetTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "vimm-phase5-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Combine(Path.GetTempPath(), "vimm-scriptset-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
     }
 
