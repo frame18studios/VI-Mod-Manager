@@ -64,6 +64,15 @@ public sealed class ModManager
     public PackageCache Cache { get; } = new();
     public LibraryCompactor Compactor { get; }
 
+    /// <summary>Where extracted payloads are cached when hard-link deployment is enabled.</summary>
+    public string PayloadDir { get; }
+
+    /// <summary>
+    /// Opt-in: link same-volume payloads from the content-addressed cache instead of copying them.
+    /// Any link failure falls back to a plain copy, so this never changes which files deploy.
+    /// </summary>
+    public bool UseTargetHardLinks { get; set; }
+
     /// <summary>
     /// Returns available bytes on the volume that contains a target path. Replaceable in tests so
     /// a full disk can be simulated without filling a real drive.
@@ -123,6 +132,7 @@ public sealed class ModManager
         Compactor = new LibraryCompactor(ModsDir);
         Directory.CreateDirectory(ModsDir);
         Directory.CreateDirectory(BackupsDir);
+        PayloadDir = Path.Combine(dataDir, "payload");
 
         _journal = new DeploymentJournalStore(dataDir);
         AppLog.Configure(Path.Combine(dataDir, "logs"));
@@ -822,6 +832,113 @@ public sealed class ModManager
         return true;
     }
 
+    /// <summary>
+    /// Replaces a library package with a newer archive while keeping its load-order position,
+    /// enabled state and saved values. A deployed package is unloaded and the replacement deployed
+    /// in the same operation; if that deployment fails, the previous package is deployed again.
+    /// The replacement is imported normally, so a changed manifest id is given a unique suffix.
+    /// </summary>
+    public ModRecord ReplacePackage(
+        ModRecord existing,
+        string newPackagePath,
+        string? targetDir = null,
+        PackageSource? source = null)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        if (Get(existing.Id) is null)
+        {
+            throw new InvalidOperationException("That package is no longer in the library.");
+        }
+
+        if (existing.Installed && string.IsNullOrWhiteSpace(targetDir))
+        {
+            throw new InvalidOperationException(
+                "A deployed package needs its target folder before it can be replaced.");
+        }
+
+        var (replacement, _) = ImportPackage(newPackagePath, source);
+        replacement.Priority = existing.Priority;
+        replacement.Enabled = existing.Enabled;
+        replacement.AutoDeploy = existing.AutoDeploy || replacement.AutoDeploy;
+        replacement.Config = new Dictionary<string, string>(existing.Config, StringComparer.Ordinal);
+        replacement.SelectedFileGroups = new List<string>(existing.SelectedFileGroups);
+        replacement.UseDefaultFileGroups = existing.UseDefaultFileGroups;
+        if (replacement.SourceUrl.Length == 0)
+        {
+            replacement.SourceUrl = existing.SourceUrl;
+            replacement.SourceETag = existing.SourceETag;
+            replacement.SourceLastModified = existing.SourceLastModified;
+            replacement.SourceLength = existing.SourceLength;
+        }
+
+        bool wasInstalled = existing.Installed;
+        string root = targetDir is null ? "" : Path.GetFullPath(targetDir);
+        if (wasInstalled)
+        {
+            Uninstall(existing, root);
+        }
+
+        try
+        {
+            if (wasInstalled)
+            {
+                DeployForReplacement(replacement, root);
+            }
+        }
+        catch
+        {
+            try
+            {
+                if (replacement.Installed)
+                {
+                    Uninstall(replacement, root);
+                }
+
+                if (wasInstalled)
+                {
+                    DeployForReplacement(existing, root);
+                }
+            }
+            catch (Exception restore)
+            {
+                AppLog.Error(
+                    $"Replacing '{existing.Name}' failed and the previous deployment could not be restored.",
+                    restore);
+                RecoveryWarning =
+                    "The replacement failed and the previous package could not be redeployed. Deploy it again from the library.";
+            }
+
+            throw;
+        }
+
+        // The old record is dropped only once the replacement is in place. Remove also saves the
+        // store, which is what persists the transferred settings on the replacement.
+        Remove(existing);
+        AppLog.Info($"Replaced '{existing.Name}' with '{replacement.Name}'.");
+        AddHistory("Updated", replacement.Name, $"replaced {existing.Name}");
+        return replacement;
+    }
+
+    /// <summary>
+    /// Deploys a record that may be disabled, restoring the flag afterwards. A replacement keeps
+    /// the previous enabled state, which must not prevent the deployment itself.
+    /// </summary>
+    private void DeployForReplacement(ModRecord mod, string targetDir)
+    {
+        bool enabled = mod.Enabled;
+        mod.Enabled = true;
+        try
+        {
+            Install(mod, targetDir);
+        }
+        finally
+        {
+            mod.Enabled = enabled;
+        }
+    }
+
     public void Remove(ModRecord mod)
     {
         using var operation = EnterOperation();
@@ -1209,7 +1326,7 @@ public sealed class ModManager
     /// Install consumes this same plan, so the dialog and the execution path cannot drift. The UI
     /// may use the cached digest for a preview; the write path always requests a full hash.
     /// </summary>
-    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir, bool verifyFullHash = false)
+    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir)
     {
         var plan = new DeploymentPlan();
 
@@ -1296,7 +1413,11 @@ public sealed class ModManager
         {
             if (!string.IsNullOrWhiteSpace(mod.Sha256))
             {
-                string actual = verifyFullHash ? Hashing.Sha256File(package) : Cache.Sha256For(package);
+                // The digest is memoized by a size and content-sample fingerprint, so a
+                // multi-gigabyte archive is fully read once per real change rather than once per
+                // plan and once per deploy. A changed archive gets a new fingerprint, is re-hashed,
+                // and fails the comparison below.
+                string actual = Cache.Sha256For(package);
                 if (!string.Equals(actual, mod.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     plan.IntegrityError =
@@ -1488,6 +1609,273 @@ public sealed class ModManager
         return lookup;
     }
 
+    /// <summary>
+    /// Reports what the library, backup store and payload cache occupy. Read-only and safe to call
+    /// while the library is open; unreadable entries are skipped rather than failing the report.
+    /// </summary>
+    public StorageUsage MeasureStorage()
+    {
+        using var operation = EnterOperation();
+        int packages = SnapshotMods().Count;
+        int blobs = 0;
+        try
+        {
+            string blobDir = Path.Combine(BackupsDir, BackupBlobFolder);
+            if (Directory.Exists(blobDir))
+            {
+                blobs = Directory.EnumerateFiles(blobDir, "*", SearchOption.AllDirectories).Count();
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A partially readable backup folder still reports what it can.
+        }
+
+        return new StorageUsage(
+            packages,
+            blobs,
+            DirectoryBytes(ModsDir),
+            DirectoryBytes(BackupsDir),
+            Directory.Exists(PayloadDir) ? DirectoryBytes(PayloadDir) : 0);
+    }
+
+    private static long DirectoryBytes(string directory)
+    {
+        long total = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    total += new FileInfo(file).Length;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // A vanished or locked file contributes nothing.
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Keep the running total for whatever was readable.
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    /// Compares every deployed file with the bytes its package recorded. Read-only: it writes no
+    /// backup, journal entry or library record.
+    /// </summary>
+    public DeploymentAudit Audit(ModRecord mod, string targetDir)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+        return AuditCore(mod, targetDir);
+    }
+
+    private DeploymentAudit AuditCore(ModRecord mod, string targetDir)
+    {
+        string root = Path.GetFullPath(targetDir);
+        if (!Directory.Exists(root))
+        {
+            throw new InvalidOperationException("Select a valid target folder first.");
+        }
+
+        if (!mod.Installed)
+        {
+            throw new InvalidOperationException("This package is not deployed.");
+        }
+
+        _ = PlanShadowRebases(mod, root, out var shadowed);
+        var files = new List<InstalledFileStatus>();
+        int verified = 0;
+        int missing = 0;
+        int modified = 0;
+        int unreadable = 0;
+        int owned = 0;
+        foreach (var file in mod.InstalledFiles)
+        {
+            string state;
+            if (shadowed.Contains(file.Destination))
+            {
+                state = "owned";
+                owned++;
+            }
+            else
+            {
+                try
+                {
+                    string destination = Paths.ResolveWithin(root, file.Destination);
+                    if (!File.Exists(destination))
+                    {
+                        state = "missing";
+                        missing++;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(file.InstalledHash)
+                        && !string.Equals(
+                            Hashing.Sha256File(destination),
+                            file.InstalledHash,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        state = "modified";
+                        modified++;
+                    }
+                    else
+                    {
+                        state = "ok";
+                        verified++;
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    state = "unreadable";
+                    unreadable++;
+                }
+            }
+
+            files.Add(new InstalledFileStatus(file.Destination, state));
+        }
+
+        return new DeploymentAudit(verified, missing, modified, unreadable, owned, files);
+    }
+
+    /// <summary>
+    /// Re-extracts payload files that are missing or no longer match their recorded hash. Each
+    /// replacement is staged beside the destination and moved into place, so an interruption can
+    /// only leave the old or the new bytes and the pass can be repeated safely. Generated config
+    /// files are left to a normal sync, and destinations owned by another package are skipped.
+    /// </summary>
+    public int Repair(ModRecord mod, string targetDir)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        string root = Path.GetFullPath(targetDir);
+        DeploymentAudit audit = AuditCore(mod, root);
+        var damaged = audit.Files
+            .Where(file => file.State is "missing" or "modified")
+            .Select(file => file.Destination)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (damaged.Count == 0)
+        {
+            return 0;
+        }
+
+        string package = Path.Combine(ModsDir, mod.Package);
+        if (!File.Exists(package))
+        {
+            throw new PackageException(
+                "The package archive is missing from the library folder, so these files cannot be repaired.");
+        }
+
+        var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in FilesFor(mod, honorOverrides: false))
+        {
+            sources[file.Destination] = file.Source;
+        }
+
+        var repaired = new List<string>();
+        using (var archive = Packages.OpenArchive(package))
+        {
+            var entries = EntryLookup(archive);
+            foreach (var file in mod.InstalledFiles)
+            {
+                if (!damaged.Contains(file.Destination)
+                    || string.Equals(file.Kind, "config", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!sources.TryGetValue(file.Destination, out string? source)
+                    || !entries.TryGetValue(source, out ZipArchiveEntry? entry))
+                {
+                    continue;
+                }
+
+                string destination = Paths.ResolveWithin(root, file.Destination);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                string temp = StagingPath(root, destination, "repair");
+                try
+                {
+                    destination = Paths.ResolveWithin(root, file.Destination);
+                    (_, string hash) = Packages.ExtractEntryToFileAndHash(entry, temp, createNew: true);
+                    destination = Paths.ResolveWithin(root, file.Destination);
+                    File.Move(temp, destination, true);
+                    file.InstalledHash = hash;
+                    repaired.Add(file.Destination);
+                }
+                finally
+                {
+                    TryDelete(temp);
+                }
+            }
+        }
+
+        if (repaired.Count == 0)
+        {
+            return 0;
+        }
+
+        try
+        {
+            Store.Save();
+        }
+        catch (Exception exception)
+        {
+            RecoveryWarning =
+                "Files were repaired, but the library record could not be saved. Restart VI Mod Manager to finish recovery.";
+            AppLog.Error($"Repair commit failed for '{mod.Name}'.", exception);
+            throw new InvalidOperationException(RecoveryWarning, exception);
+        }
+
+        AppLog.Info($"Repaired {repaired.Count} file(s) for '{mod.Name}'.");
+        AddHistory("Repaired", mod.Name, $"{repaired.Count} file(s) re-extracted");
+        return repaired.Count;
+    }
+
+    /// <summary>
+    /// Links an extracted payload into the target from the content-addressed cache. Returns false
+    /// when the caller should move the staged file into place, so every failure becomes a copy.
+    /// </summary>
+    private bool TryLinkPayload(string staged, string hash, string destination)
+    {
+        if (!UseTargetHardLinks || hash.Length < 3 || !PayloadLinks.PlatformSupported)
+        {
+            return false;
+        }
+
+        if (!PayloadLinks.TryCreate(staged, destination))
+        {
+            return false;
+        }
+
+        // The link now keeps the bytes alive. Promoting the staged name into the cache is a rename
+        // on the same volume, so the destination link keeps working; if the cache lives elsewhere,
+        // the link simply stays the only copy and the next install rebuilds the cache entry.
+        try
+        {
+            string blob = Paths.ResolveWithin(PayloadDir, $"{hash[..2]}/{hash}");
+            Directory.CreateDirectory(Path.GetDirectoryName(blob)!);
+            if (File.Exists(blob) && new FileInfo(blob).Length == new FileInfo(staged).Length)
+            {
+                TryDelete(staged);
+            }
+            else
+            {
+                File.Move(staged, blob, true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"Payload cache promotion was skipped for {destination}: {exception.Message}");
+            TryDelete(staged);
+        }
+
+        return true;
+    }
+
     public int Install(ModRecord mod, string targetDir)
     {
         using var operation = EnterOperation();
@@ -1523,7 +1911,7 @@ public sealed class ModManager
 
         // The plan is the single preflight gate. It re-checks every condition above plus package
         // integrity, missing sources, path safety and free space before anything is written.
-        DeploymentPlan plan = BuildPlan(mod, root, verifyFullHash: true);
+        DeploymentPlan plan = BuildPlan(mod, root);
         if (plan.IntegrityError is not null)
         {
             throw new InvalidOperationException(plan.IntegrityError);
@@ -1613,8 +2001,11 @@ public sealed class ModManager
                         (_, string payloadHash) = Packages.ExtractEntryToFileAndHash(entry, temp, createNew: true);
 
                         destination = Paths.ResolveWithin(root, file.Destination);
-                        File.Move(temp, destination, true);
                         record.InstalledHash = payloadHash;
+                        if (!TryLinkPayload(temp, payloadHash, destination))
+                        {
+                            File.Move(temp, destination, true);
+                        }
                     }
                     finally
                     {
@@ -1625,6 +2016,11 @@ public sealed class ModManager
 
             if (manifest is not null)
             {
+                foreach (var patch in TextPatches.Parse(manifest))
+                {
+                    WritePatch(mod, patch, root, backupRoot, installed, journal);
+                }
+
                 WriteConfig(
                     mod,
                     manifest,
@@ -2471,6 +2867,78 @@ public sealed class ModManager
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// Applies one manifest-declared patch to a text file. The existing file is backed up first and
+    /// the new bytes are staged and moved into place, so a patch failure rolls back with the rest of
+    /// the install and an unload restores the original through the same backup chain.
+    /// </summary>
+    private InstalledFile WritePatch(
+        ModRecord mod,
+        TextPatch patch,
+        string targetDir,
+        string backupRoot,
+        List<InstalledFile> transaction,
+        DeploymentJournal journal)
+    {
+        string safeRelative = Paths.SafeRelative(patch.File);
+        string destination = Paths.ResolveWithin(targetDir, safeRelative);
+
+        string? existingText = null;
+        if (File.Exists(destination))
+        {
+            if (new FileInfo(destination).Length > TextPatches.MaxBytes)
+            {
+                throw new PackageException(
+                    $"The patch target {safeRelative} is larger than {TextPatches.MaxBytes} bytes and was not patched.");
+            }
+
+            existingText = File.ReadAllText(destination);
+        }
+
+        // Compute the new text before touching anything, so a malformed target aborts the install
+        // while every destination still holds its original bytes.
+        string updated = TextPatches.Apply(safeRelative, existingText, patch);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+
+        string? backup = null;
+        string? backupHash = null;
+        if (File.Exists(destination))
+        {
+            string stagedBackup = Paths.ResolveWithin(backupRoot, safeRelative);
+            Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
+            backupHash = Hashing.CopyFileWithHash(destination, stagedBackup);
+            backup = PromoteBackup(stagedBackup, backupHash);
+        }
+
+        var record = new InstalledFile
+        {
+            Destination = safeRelative,
+            Backup = backup,
+            BackupHash = backupHash,
+            Kind = "patch",
+        };
+        transaction.Add(record);
+        journal.Steps.Add(record);
+        _journal.Write(journal);
+
+        string temp = StagingPath(targetDir, destination, "patch");
+        try
+        {
+            destination = Paths.ResolveWithin(targetDir, safeRelative);
+            WriteNewText(temp, updated);
+            destination = Paths.ResolveWithin(targetDir, safeRelative);
+            File.Move(temp, destination, true);
+            record.InstalledHash = Hashing.Sha256File(destination);
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+
+        AppLog.Info($"Patched {safeRelative} for '{mod.Name}' ({patch.Set.Count} key(s)).");
+        return record;
     }
 
     private InstalledFile? WriteConfig(

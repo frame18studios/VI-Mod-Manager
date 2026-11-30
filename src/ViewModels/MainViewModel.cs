@@ -79,6 +79,15 @@ public sealed class MainViewModel
     public Task<PackageVerification> VerifyAsync(ModRecord mod) =>
         Services.Deployment.VerifyAsync(mod);
 
+    public Task<DeploymentAudit> AuditAsync(ModRecord mod, string targetDir) =>
+        Services.Deployment.AuditAsync(mod, targetDir);
+
+    public Task<int> RepairAsync(ModRecord mod, string targetDir) =>
+        Services.Deployment.RepairAsync(mod, targetDir);
+
+    public Task<ModRecord> ReplaceAsync(ModRecord mod, string packagePath, string? targetDir) =>
+        Services.Deployment.ReplaceAsync(mod, packagePath, targetDir);
+
     public TargetFolderInfo InspectTarget(string? folder) =>
         Services.Deployment.InspectTarget(folder);
 

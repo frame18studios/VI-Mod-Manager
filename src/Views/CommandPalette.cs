@@ -59,6 +59,22 @@ public partial class MainWindow
                 () => _ = UnloadAllAsync()));
             items.Add(new PaletteItem("Scan conflicts", "Find shared destinations in the load order", Icons.Warning,
                 () => _ = ShowConflictsAsync()));
+            if (_viewModel.Get(_selectedModId) is { } selectedMod)
+            {
+                items.Add(new PaletteItem("Replace package from file",
+                    $"Update {selectedMod.Name}, keeping its place and settings", Icons.Import,
+                    () => _ = ReplaceSelectedAsync()));
+            }
+
+            if (_viewModel.Get(_selectedModId) is { Installed: true } deployed)
+            {
+                items.Add(new PaletteItem("Check deployed files",
+                    $"Verify {deployed.Name} against its package", Icons.Shield,
+                    () => _ = AuditSelectedAsync()));
+                items.Add(new PaletteItem("Repair deployed files",
+                    $"Re-extract missing or changed files for {deployed.Name}", Icons.Deploy,
+                    () => _ = RepairSelectedAsync()));
+            }
             items.Add(new PaletteItem("Toggle density", "Compact or comfortable spacing", Icons.Customization,
                 ToggleDensity));
             items.Add(new PaletteItem("Target folder", "Set or inspect the mod deployment folder", Icons.FolderOpen,

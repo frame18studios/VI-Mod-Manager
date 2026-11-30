@@ -55,6 +55,9 @@ public interface IDeploymentService
     Task<int> UnloadAsync(ModRecord mod, string targetDir);
     Task<string> ApplyConfigAsync(ModRecord mod, string targetDir);
     Task<PackageVerification> VerifyAsync(ModRecord mod);
+    Task<DeploymentAudit> AuditAsync(ModRecord mod, string targetDir);
+    Task<int> RepairAsync(ModRecord mod, string targetDir);
+    Task<ModRecord> ReplaceAsync(ModRecord mod, string packagePath, string? targetDir);
     TargetFolderInfo InspectTarget(string? folder);
     string OpaqueAdaptersDir { get; }
     OpaqueAdapterCatalog LoadOpaqueAdapters();
@@ -187,6 +190,15 @@ internal sealed class DeploymentService : IDeploymentService
                 ? "SHA-256 matches the imported package record."
                 : "SHA-256 mismatch. The package changed or became corrupted; re-import it before deploying.");
     }
+
+    public Task<DeploymentAudit> AuditAsync(ModRecord mod, string targetDir) =>
+        Task.Run(() => _manager.Audit(mod, targetDir));
+
+    public Task<int> RepairAsync(ModRecord mod, string targetDir) =>
+        Task.Run(() => _manager.Repair(mod, targetDir));
+
+    public Task<ModRecord> ReplaceAsync(ModRecord mod, string packagePath, string? targetDir) =>
+        Task.Run(() => _manager.ReplacePackage(mod, packagePath, targetDir));
 
     public TargetFolderInfo InspectTarget(string? folder) => _targets.Resolve(folder).Inspect(folder);
     public string OpaqueAdaptersDir => _opaqueAdaptersDir;

@@ -304,6 +304,157 @@ public sealed class FomodChoiceTests : IDisposable
             manager.FilesFor(mod).Select(file => file.Destination));
     }
 
+    [Fact]
+    public void SelectAllGroupsDeployEveryDeclaredOptionWithoutASelection()
+    {
+        const string xml = """
+        <module>
+          <name>Core files</name>
+          <installSteps>
+            <installStep name="Core">
+              <group name="All" type="SelectAll">
+                <plugin name="One">
+                  <description>One</description>
+                  <files><file source="a.txt" destination="a.txt"/></files>
+                </plugin>
+                <plugin name="Two">
+                  <description>Two</description>
+                  <files><file source="b.txt" destination="b.txt"/></files>
+                </plugin>
+              </group>
+            </installStep>
+          </installSteps>
+        </module>
+        """;
+
+        ModManager manager = NewManager();
+        var (mod, _) = manager.ImportPackage(Package("select-all",
+            ("fomod/ModuleConfig.xml", xml),
+            ("a.txt", "a"),
+            ("b.txt", "b")));
+
+        Assert.Equal(new[] { "a.txt", "b.txt" },
+            manager.FilesFor(mod).Select(file => file.Destination).OrderBy(value => value));
+    }
+
+    [Fact]
+    public void RequiredGroupsAcceptExactlyOneSelectedOption()
+    {
+        const string xml = """
+        <module>
+          <name>Pick one</name>
+          <installSteps>
+            <installStep name="Choice">
+              <requiredGroup name="Pick">
+                <plugin name="First">
+                  <description>First</description>
+                  <files><file source="first.txt" destination="first.txt"/></files>
+                </plugin>
+                <plugin name="Second">
+                  <description>Second</description>
+                  <files><file source="second.txt" destination="second.txt"/></files>
+                </plugin>
+              </requiredGroup>
+            </installStep>
+          </installSteps>
+        </module>
+        """;
+
+        ModManager manager = NewManager();
+        var (mod, _) = manager.ImportPackage(Package("exactly-one",
+            ("fomod/ModuleConfig.xml", xml),
+            ("first.txt", "1"),
+            ("second.txt", "2")));
+        IReadOnlyList<FileGroup> groups = manager.GroupsFor(mod);
+        Assert.Equal(2, groups.Count);
+
+        manager.SelectFileGroups(mod, groups.Select(group => group.Id).ToList());
+        Assert.Throws<PackageException>(() => manager.FilesFor(mod));
+
+        manager.SelectFileGroups(mod, new[] { groups[0].Id });
+        Assert.Equal(new[] { "first.txt" },
+            manager.FilesFor(mod).Select(file => file.Destination));
+    }
+
+    [Fact]
+    public void FlagDependenciesOnlyDeployAnOptionWhenTheFlagIsProvided()
+    {
+        const string xml = """
+        <module>
+          <name>Flagged</name>
+          <installSteps>
+            <installStep name="Quality">
+              <optionalGroup name="Texture">
+                <plugin name="HD">
+                  <description>HD pack</description>
+                  <files><file source="hd.txt" destination="hd.txt"/></files>
+                  <conditionFlags><flag name="quality">hd</flag></conditionFlags>
+                </plugin>
+              </optionalGroup>
+              <optionalGroup name="Extra">
+                <plugin name="Bonus">
+                  <description>Needs HD</description>
+                  <files><file source="bonus.txt" destination="bonus.txt"/></files>
+                  <dependencies><flagDependency flag="quality" value="hd"/></dependencies>
+                </plugin>
+              </optionalGroup>
+            </installStep>
+          </installSteps>
+        </module>
+        """;
+
+        ModManager manager = NewManager();
+        var (mod, _) = manager.ImportPackage(Package("flag-dependency",
+            ("fomod/ModuleConfig.xml", xml),
+            ("hd.txt", "hd"),
+            ("bonus.txt", "bonus")));
+        IReadOnlyList<FileGroup> groups = manager.GroupsFor(mod);
+
+        manager.SelectFileGroups(mod, new[] { groups[1].Id });
+        Assert.Empty(manager.FilesFor(mod));
+
+        manager.SelectFileGroups(mod, groups.Select(group => group.Id).ToList());
+        Assert.Equal(new[] { "bonus.txt", "hd.txt" },
+            manager.FilesFor(mod).Select(file => file.Destination).OrderBy(value => value));
+    }
+
+    [Fact]
+    public void OptionsWithUnmetFileDependenciesAreNotOffered()
+    {
+        const string xml = """
+        <module>
+          <name>File rules</name>
+          <installSteps>
+            <installStep name="Compat">
+              <optionalGroup name="Patches">
+                <plugin name="Needs base">
+                  <description>Requires the base archive</description>
+                  <files><file source="patch.txt" destination="patch.txt"/></files>
+                  <dependencies><fileDependency file="base.rpf" state="Active"/></dependencies>
+                </plugin>
+                <plugin name="Standalone">
+                  <description>No requirement</description>
+                  <files><file source="alone.txt" destination="alone.txt"/></files>
+                </plugin>
+              </optionalGroup>
+            </installStep>
+          </installSteps>
+        </module>
+        """;
+
+        ModManager manager = NewManager();
+        var (mod, _) = manager.ImportPackage(Package("file-dependency",
+            ("fomod/ModuleConfig.xml", xml),
+            ("patch.txt", "patch"),
+            ("alone.txt", "alone")));
+
+        FileGroup group = Assert.Single(manager.GroupsFor(mod));
+        Assert.Contains("Standalone", group.Label);
+        Assert.DoesNotContain(manager.FilesFor(mod), file => file.Destination == "patch.txt");
+        Assert.Contains(manager.FomodNotesFor(mod), note =>
+            note.Contains("dependency", StringComparison.OrdinalIgnoreCase));
+    }
+
     private string Target()
     {
         string target = Path.Combine(_root, "target");

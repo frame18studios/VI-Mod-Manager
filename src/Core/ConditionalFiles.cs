@@ -11,7 +11,11 @@ public sealed record FileGroup(
     string Label,
     string Description,
     bool DefaultSelected,
-    IReadOnlyList<PackageFile> Files);
+    IReadOnlyList<PackageFile> Files,
+    string GroupKey = "",
+    string Selection = "Any",
+    IReadOnlyList<FomodFlag>? Flags = null,
+    IReadOnlyList<FomodFlag>? FlagDependencies = null);
 
 /// <summary>
 /// Reads optional <c>file_groups</c> from a manifest. The base <c>files</c> list is always deployed;

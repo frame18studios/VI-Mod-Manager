@@ -162,6 +162,32 @@ public sealed class ModpackQueueTests : IDisposable
         Assert.Single(plan.AfterConfirmation(true));
     }
 
+    [Fact]
+    public void CorruptedModpackFilesAreRejectedWithoutLeavingQueueState()
+    {
+        string truncated = Path.Combine(_root, "truncated.vmmpack");
+        File.WriteAllText(truncated, "{\"Version\":1,\"Name\":\"Half\",\"Entries\":[{\"Id\":\"a\"");
+
+        string malformed = Path.Combine(_root, "malformed.vmmpack");
+        File.WriteAllText(malformed, "not a modpack");
+
+        foreach (string path in new[] { truncated, malformed })
+        {
+            Assert.Throws<PackageException>(() => ModpackBundles.Read(path));
+        }
+
+        // A readable document without an entry list plans no work at all.
+        string empty = Path.Combine(_root, "empty.vmmpack");
+        File.WriteAllText(empty, "{\"Version\":1,\"Name\":\"Empty\",\"Entries\":null}");
+        ModpackDocument document = ModpackBundles.Read(empty);
+        Assert.Empty(document.Entries);
+        Assert.Empty(ModpackQueue.Plan(document.Entries).Items);
+
+        // Reading or planning never stages a temporary file beside the modpack.
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(_root, ".*.tmp"));
+    }
+
     private static ModpackEntry Entry(
         string name,
         string version,

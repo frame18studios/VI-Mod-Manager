@@ -14,12 +14,26 @@ namespace ViModManager.Core;
 /// </summary>
 public sealed record FomodFileMapping(string Source, string Destination, bool IsFolder);
 
+/// <summary>A flag an option provides, or one a dependency rule requires.</summary>
+public sealed record FomodFlag(string Name, string Value);
+
+/// <summary>A declared file requirement. State is Active or Inactive; nothing is executed.</summary>
+public sealed record FomodFileDependency(string File, bool Active);
+
 /// <summary>A read-only description of a FOMOD installer wizard. No scripts or installers are run.</summary>
 public sealed record FomodOption(
     string Name,
     string Description,
-    IReadOnlyList<FomodFileMapping> Files);
-public sealed record FomodGroup(string Name, string Type, IReadOnlyList<FomodOption> Options);
+    IReadOnlyList<FomodFileMapping> Files,
+    IReadOnlyList<FomodFlag> Flags,
+    IReadOnlyList<FomodFlag> FlagDependencies,
+    IReadOnlyList<FomodFileDependency> FileDependencies,
+    string DependencyType);
+public sealed record FomodGroup(
+    string Name,
+    string Type,
+    string Selection,
+    IReadOnlyList<FomodOption> Options);
 public sealed record FomodStep(string Name, IReadOnlyList<FomodGroup> Groups);
 public sealed record FomodModule(
     string Name,
@@ -184,15 +198,21 @@ public static class FomodParser
                             continue;
                         }
 
+                        var (flagDependencies, fileDependencies, dependencyType) = Dependencies(plugin);
                         options.Add(new FomodOption(
                             Clean(Attribute(plugin, "name")),
                             Clean(Text(Element(plugin, "description"))),
-                            Files(plugin)));
+                            Files(plugin),
+                            Flags(plugin),
+                            flagDependencies,
+                            fileDependencies,
+                            dependencyType));
                     }
 
                     groups.Add(new FomodGroup(
                         Clean(Attribute(group, "name")),
                         type,
+                        SelectionFor(group, type),
                         options));
                 }
 
@@ -287,6 +307,86 @@ public static class FomodParser
         }
 
         return new FomodFileMapping(source, destination, type == "folder");
+    }
+
+    private static string SelectionFor(XElement group, string elementType)
+    {
+        string declared = Clean(Attribute(group, "type"));
+        if (declared.Length > 0)
+        {
+            return declared;
+        }
+
+        return elementType.Equals("requiredGroup", StringComparison.OrdinalIgnoreCase)
+            ? "SelectExactlyOne"
+            : "SelectAny";
+    }
+
+    private static IReadOnlyList<FomodFlag> Flags(XElement plugin)
+    {
+        XElement? container = Element(plugin, "conditionFlags");
+        if (container is null)
+        {
+            return Array.Empty<FomodFlag>();
+        }
+
+        var flags = new List<FomodFlag>();
+        foreach (XElement element in container.Elements().Take(32))
+        {
+            if (!element.Name.LocalName.Equals("flag", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string name = Clean(Attribute(element, "name"));
+            if (name.Length > 0)
+            {
+                flags.Add(new FomodFlag(name, Clean(element.Value)));
+            }
+        }
+
+        return flags;
+    }
+
+    private static (IReadOnlyList<FomodFlag> Flags, IReadOnlyList<FomodFileDependency> Files, string Type)
+        Dependencies(XElement plugin)
+    {
+        XElement? container = Element(plugin, "dependencies");
+        if (container is null)
+        {
+            return (Array.Empty<FomodFlag>(), Array.Empty<FomodFileDependency>(), "And");
+        }
+
+        var flags = new List<FomodFlag>();
+        var files = new List<FomodFileDependency>();
+        foreach (XElement element in container.Elements().Take(32))
+        {
+            string kind = element.Name.LocalName.ToLowerInvariant();
+            if (kind == "flagdependency")
+            {
+                string name = Clean(Attribute(element, "flag"));
+                if (name.Length > 0)
+                {
+                    flags.Add(new FomodFlag(name, Clean(Attribute(element, "value"))));
+                }
+            }
+            else if (kind == "filedependency")
+            {
+                string file = CleanPath(Attribute(element, "file"));
+                if (file.Length == 0)
+                {
+                    continue;
+                }
+
+                string state = Clean(Attribute(element, "state"));
+                bool active = !state.Equals("Inactive", StringComparison.OrdinalIgnoreCase)
+                    && !state.Equals("Missing", StringComparison.OrdinalIgnoreCase);
+                files.Add(new FomodFileDependency(file, active));
+            }
+        }
+
+        string type = Clean(Attribute(container, "dependencyType"));
+        return (flags, files, type.Length == 0 ? "And" : type);
     }
 
     private static XElement? Element(XElement parent, string name) =>

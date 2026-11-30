@@ -49,6 +49,12 @@ public sealed class AppSettings
     /// <summary>Permits an explicit pass that hard-links byte-identical packages in the library.</summary>
     public bool UsePackageHardLinks { get; set; }
 
+    /// <summary>
+    /// Opt-in: link same-volume deployed payloads from the payload cache instead of copying them.
+    /// Falls back to a copy for every failure, including a target on another volume.
+    /// </summary>
+    public bool UseTargetHardLinks { get; set; }
+
     /// <summary>Clamps values loaded from older or hand-edited settings documents.</summary>
     public void Normalize()
     {
@@ -58,6 +64,7 @@ public sealed class AppSettings
         {
             RegisterUriProtocol = false;
             UsePackageHardLinks = false;
+            UseTargetHardLinks = false;
         }
     }
 
@@ -96,5 +103,6 @@ public sealed class AppSettings
         RegisterUriProtocol = false;
         EnableUpdateChecks = false;
         UsePackageHardLinks = false;
+        UseTargetHardLinks = false;
     }
 }

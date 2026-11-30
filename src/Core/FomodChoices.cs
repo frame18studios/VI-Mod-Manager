@@ -138,13 +138,30 @@ public static class FomodChoices
                         continue;
                     }
 
+                    if (!FileDependenciesMet(option.FileDependencies, option.DependencyType, archive))
+                    {
+                        skipped++;
+                        if (notes.Count < MaxNotes)
+                        {
+                            notes.Add(
+                                $"{OptionLabel(step, group, option, optionIndex)}: a declared file dependency is not met.");
+                            recordedSkips++;
+                        }
+
+                        continue;
+                    }
+
                     string id = $"fomod-s{stepIndex + 1}-g{groupIndex + 1}-o{optionIndex + 1}";
                     groups.Add(new FileGroup(
                         id,
                         CleanLabel(OptionLabel(step, group, option, optionIndex)),
                         CleanDescription(option.Description),
                         false,
-                        files));
+                        files,
+                        $"fomod-s{stepIndex + 1}-g{groupIndex + 1}",
+                        group.Selection,
+                        option.Flags,
+                        option.FlagDependencies));
                 }
             }
         }
@@ -232,13 +249,111 @@ public static class FomodChoices
                 selectedIds.Where(id => !string.IsNullOrWhiteSpace(id)),
                 StringComparer.OrdinalIgnoreCase);
 
-        foreach (FileGroup group in plan.Groups.Where(group => selected.Contains(group.Id)))
+        List<FileGroup> included = plan.Groups
+            .Where(group => selected.Contains(group.Id)
+                || group.Selection.Equals("SelectAll", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // Group-type semantics: a SelectExactlyOne or SelectAtMostOne group is a real choice.
+        // Selecting two of its options is refused rather than silently deploying both. A required
+        // group with nothing selected deploys nothing from it, so importing stays possible.
+        foreach (var bucket in included
+                     .Where(group => group.GroupKey.Length > 0)
+                     .GroupBy(group => group.GroupKey, StringComparer.OrdinalIgnoreCase))
         {
-            files.AddRange(group.Files);
+            int chosen = bucket.Count();
+            string selection = bucket.First().Selection;
+            if (chosen > 1 && selection.Equals("SelectExactlyOne", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new PackageException(
+                    $"The FOMOD group '{bucket.First().Label}' allows exactly one option; {chosen} are selected.");
+            }
+
+            if (chosen > 1 && selection.Equals("SelectAtMostOne", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new PackageException(
+                    $"The FOMOD group '{bucket.First().Label}' allows at most one option; {chosen} are selected.");
+            }
+        }
+
+        var flags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (FileGroup group in included)
+        {
+            foreach (FomodFlag flag in group.Flags ?? Array.Empty<FomodFlag>())
+            {
+                flags[flag.Name] = flag.Value;
+            }
+        }
+
+        foreach (FileGroup group in included)
+        {
+            if (FlagDependenciesMet(group.FlagDependencies, flags))
+            {
+                files.AddRange(group.Files);
+            }
         }
 
         Packages.ValidateDestinations(files);
         return files;
+    }
+
+    private static bool FlagDependenciesMet(
+        IReadOnlyList<FomodFlag>? dependencies,
+        IReadOnlyDictionary<string, string> flags)
+    {
+        if (dependencies is null || dependencies.Count == 0)
+        {
+            return true;
+        }
+
+        foreach (FomodFlag dependency in dependencies)
+        {
+            if (!flags.TryGetValue(dependency.Name, out string? value)
+                || !string.Equals(value, dependency.Value, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool FileDependenciesMet(
+        IReadOnlyList<FomodFileDependency> dependencies,
+        string dependencyType,
+        IReadOnlyList<Entry> archive)
+    {
+        if (dependencies.Count == 0)
+        {
+            return true;
+        }
+
+        bool any = dependencyType.Equals("Or", StringComparison.OrdinalIgnoreCase);
+        int satisfied = 0;
+        foreach (FomodFileDependency dependency in dependencies)
+        {
+            string normalized = NormalizeSource(dependency.File);
+            bool exists = normalized.Length > 0 && archive.Any(entry =>
+                string.Equals(entry.Key, normalized, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(NormalizeSource(entry.Raw), normalized, StringComparison.OrdinalIgnoreCase));
+            bool met = dependency.Active == exists;
+            if (any && met)
+            {
+                return true;
+            }
+
+            if (!any && !met)
+            {
+                return false;
+            }
+
+            if (met)
+            {
+                satisfied++;
+            }
+        }
+
+        return any ? satisfied > 0 : true;
     }
 
     /// <summary>Marks every resolved source as FOMOD-owned so it is never auto-deployed as base.</summary>

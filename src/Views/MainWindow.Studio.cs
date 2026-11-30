@@ -603,6 +603,19 @@ public partial class MainWindow
         Window dialog = CreateStudioWindow("Create a mod", 760, out StackPanel body);
         body.Children.Add(Ui.Muted("Add files and set where each one deploys.", true, 11.5));
 
+        var convertButton = new Button { Content = "Convert a FOMOD package…" };
+        convertButton.Classes.Add("soft");
+        var convertRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        convertRow.Children.Add(convertButton);
+        var convertHint = Ui.Muted(
+            "Uses only the declared file mappings in fomod/ModuleConfig.xml; installer scripts are never run.",
+            true, 11);
+        convertHint.Margin = new Thickness(9, 0, 0, 0);
+        convertHint.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(convertHint, 1);
+        convertRow.Children.Add(convertHint);
+        body.Children.Add(convertRow);
+
         var name = Ui.Field("Mod name");
         body.Children.Add(Labeled("NAME", name));
 
@@ -680,6 +693,7 @@ public partial class MainWindow
         body.Children.Add(status);
 
         ModRecord? imported = null;
+        string? conversionSummary = null;
         CancellationTokenSource? buildCts = null;
         bool building = false;
 
@@ -864,6 +878,116 @@ public partial class MainWindow
             }
         };
 
+        convertButton.Click += async (_, _) =>
+        {
+            if (building)
+            {
+                return;
+            }
+
+            try
+            {
+                var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Choose a FOMOD package",
+                    AllowMultiple = false,
+                    FileTypeFilter = new[]
+                    {
+                        new FilePickerFileType("ZIP packages") { Patterns = new[] { "*.zip" } },
+                        new FilePickerFileType("All files") { Patterns = new[] { "*" } },
+                    },
+                });
+
+                string? source = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+                if (string.IsNullOrEmpty(source) || !File.Exists(source))
+                {
+                    return;
+                }
+
+                error.IsVisible = false;
+                building = true;
+                build.IsEnabled = false;
+                addFiles.IsEnabled = false;
+                convertButton.IsEnabled = false;
+                cancel.Content = "Cancel conversion";
+                status.IsVisible = true;
+                status.Text = "Reading fomod/ModuleConfig.xml…";
+                buildProgress.IsVisible = true;
+                buildProgress.Value = 0;
+
+                string temporary = Path.Combine(
+                    Path.GetTempPath(), "vimm-fomod-" + Guid.NewGuid().ToString("N"));
+                buildCts?.Dispose();
+                buildCts = new CancellationTokenSource();
+                CancellationToken convertToken = buildCts.Token;
+                try
+                {
+                    Directory.CreateDirectory(temporary);
+                    string stem = Path.GetFileNameWithoutExtension(source);
+                    if (stem.Length == 0)
+                    {
+                        stem = "fomod-package";
+                    }
+
+                    string output = Path.Combine(temporary, stem + "-vmm.zip");
+                    var reporter = new Progress<FomodConvertProgress>(value =>
+                    {
+                        double percent = value.BytesTotal <= 0
+                            ? 0
+                            : Math.Clamp(value.BytesDone * 100d / value.BytesTotal, 0, 100);
+                        buildProgress.Value = percent;
+                        status.Text = $"Converting {Path.GetFileName(value.Entry)} · "
+                            + $"{value.Index}/{value.Total} · "
+                            + $"{PackageFetcher.FormatBytes(value.BytesDone)} of "
+                            + PackageFetcher.FormatBytes(value.BytesTotal);
+                    });
+
+                    // Copying a multi-gigabyte package must never run on the UI thread.
+                    FomodConvertResult result = await Task.Run(
+                        () => FomodConverter.Convert(source, output, reporter, convertToken),
+                        convertToken);
+
+                    status.Text = "Importing converted package…";
+                    buildProgress.IsIndeterminate = true;
+                    var (record, _) = await Task.Run(() => _viewModel.ImportAsync(result.PackagePath));
+                    imported = record;
+                    conversionSummary = $"“{result.Name}” converted with {result.FileCount} file(s) "
+                        + $"and {result.GroupCount} option(s).";
+                    if (result.Notes.Count > 0)
+                    {
+                        conversionSummary += "\n\n" + string.Join("\n", result.Notes);
+                    }
+
+                    dialog.Close();
+                }
+                catch (OperationCanceledException)
+                {
+                    ShowError("Conversion cancelled. Nothing was imported.");
+                }
+                catch (Exception exception)
+                {
+                    ShowError(exception.Message);
+                }
+                finally
+                {
+                    TryDeleteDirectory(temporary);
+                    building = false;
+                    build.IsEnabled = true;
+                    addFiles.IsEnabled = true;
+                    convertButton.IsEnabled = true;
+                    cancel.Content = "Cancel";
+                    buildProgress.IsVisible = false;
+                    buildProgress.IsIndeterminate = false;
+                    buildCts?.Dispose();
+                    buildCts = null;
+                }
+            }
+            catch (Exception exception)
+            {
+                ShowError(exception.Message);
+            }
+        };
+
         build.Click += async (_, _) =>
         {
             if (building)
@@ -882,6 +1006,7 @@ public partial class MainWindow
             building = true;
             build.IsEnabled = false;
             addFiles.IsEnabled = false;
+            convertButton.IsEnabled = false;
             cancel.Content = "Cancel build";
             status.IsVisible = true;
             status.Text = "Preparing…";
@@ -942,6 +1067,7 @@ public partial class MainWindow
                 building = false;
                 build.IsEnabled = true;
                 addFiles.IsEnabled = true;
+                convertButton.IsEnabled = true;
                 cancel.Content = "Cancel";
                 buildProgress.IsVisible = false;
                 buildProgress.IsIndeterminate = false;
@@ -954,6 +1080,11 @@ public partial class MainWindow
 
         RefreshLint();
         await dialog.ShowDialog(this);
+        if (conversionSummary is not null)
+        {
+            await Dialogs.Info(this, "Converted package", conversionSummary);
+        }
+
         SelectImported(imported);
     }
 

@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/frame18studios/VI-Mod-Manager/docs/vmm-manifest.schema.json",
+  "title": "VI Mod Manager manifest (v1)",
+  "description": "Declarative package manifest. Every field is inert data: nothing here is executed, downloaded or resolved at import time.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Stable identifier. A collision is given a unique suffix on import."
+    },
+    "name": { "type": "string", "maxLength": 120 },
+    "version": { "type": "string", "maxLength": 120 },
+    "author": { "type": "string", "maxLength": 120 },
+    "description": { "type": "string", "maxLength": 480 },
+    "kind": { "$ref": "#/$defs/kind" },
+    "category": { "$ref": "#/$defs/kind" },
+    "settings": { "$ref": "#/$defs/settings" },
+    "variables": { "$ref": "#/$defs/settings" },
+    "config": {
+      "type": "object",
+      "properties": {
+        "file": { "$ref": "#/$defs/relativePath" }
+      },
+      "required": ["file"],
+      "additionalProperties": false
+    },
+    "files": { "$ref": "#/$defs/mappings" },
+    "file_groups": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "maxLength": 64 },
+          "key": { "type": "string", "maxLength": 64 },
+          "label": { "type": "string", "maxLength": 120 },
+          "description": { "type": "string", "maxLength": 240 },
+          "default": { "type": "boolean" },
+          "files": { "$ref": "#/$defs/mappings" }
+        },
+        "required": ["files"],
+        "additionalProperties": false
+      }
+    },
+    "patches": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": { "$ref": "#/$defs/relativePath" },
+          "set": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 500,
+            "additionalProperties": {
+              "type": ["string", "number", "boolean"]
+            },
+            "description": "JSON: dotted paths. INI: Section.Key. XML: element path such as config/graphics/quality."
+          }
+        },
+        "required": ["file", "set"],
+        "additionalProperties": false
+      }
+    },
+    "requires": { "$ref": "#/$defs/requirements" },
+    "requirements": { "$ref": "#/$defs/requirements" },
+    "dependencies": { "$ref": "#/$defs/requirements" },
+    "manager_version": { "type": "string", "maxLength": 40 },
+    "game_version": { "type": "string", "maxLength": 40 }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "kind": {
+      "type": "string",
+      "enum": ["All", "Texture", "Model", "Script", "Audio", "Archive", "Config", "Other"]
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "Relative path inside the target folder. Absolute paths, drive prefixes and .. segments are rejected."
+    },
+    "mappings": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": { "$ref": "#/$defs/relativePath" },
+          "destination": { "$ref": "#/$defs/relativePath" }
+        },
+        "required": ["source", "destination"],
+        "additionalProperties": false
+      }
+    },
+    "settings": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "maxLength": 120 },
+          "label": { "type": "string", "maxLength": 120 },
+          "type": {
+            "type": "string",
+            "enum": ["bool", "boolean", "int", "integer", "float", "number", "choice", "text", "string"]
+          },
+          "default": { "type": ["string", "number", "boolean"] },
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "options": {
+            "type": "array",
+            "maxItems": 200,
+            "items": { "type": "string" }
+          }
+        },
+        "required": ["key", "type"],
+        "additionalProperties": false
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "oneOf": [
+          { "type": "string", "maxLength": 200 },
+          {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 120 },
+              "name": { "type": "string", "maxLength": 120 },
+              "version": { "type": "string", "maxLength": 120 }
+            },
+            "additionalProperties": true
+          }
+        ]
+      }
+    }
+  }
+}

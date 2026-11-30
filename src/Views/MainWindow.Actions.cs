@@ -259,6 +259,190 @@ public partial class MainWindow
         }
     }
 
+    private async Task AuditSelectedAsync()
+    {
+        var mod = _viewModel.Get(_selectedModId);
+        if (mod is not { Installed: true })
+        {
+            await Dialogs.Info(this, "Nothing to check", "Select a deployed package first.");
+            return;
+        }
+
+        string? targetDir = await TargetDirOrWarnAsync();
+        if (targetDir is null)
+        {
+            return;
+        }
+
+        try
+        {
+            DeploymentAudit audit = await _viewModel.AuditAsync(mod, targetDir);
+            await Dialogs.Info(this, "Deployed files", DescribeAudit(mod, audit));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not check files", exception.Message);
+        }
+    }
+
+    private static string DescribeAudit(ModRecord mod, DeploymentAudit audit)
+    {
+        var lines = new List<string>
+        {
+            $"{audit.Verified} of {audit.Files.Count} file(s) match the package.",
+        };
+        if (audit.Missing > 0)
+        {
+            lines.Add($"{audit.Missing} file(s) are missing.");
+        }
+
+        if (audit.Modified > 0)
+        {
+            lines.Add($"{audit.Modified} file(s) changed outside the app.");
+        }
+
+        if (audit.Unreadable > 0)
+        {
+            lines.Add($"{audit.Unreadable} file(s) could not be read.");
+        }
+
+        if (audit.OwnedByAnother > 0)
+        {
+            lines.Add($"{audit.OwnedByAnother} file(s) are currently owned by another package.");
+        }
+
+        if (audit.NeedsRepair > 0)
+        {
+            lines.Add("");
+            lines.Add("Repair deployed files re-extracts the missing and changed files from the package.");
+        }
+        else if (audit.IsClean)
+        {
+            lines.Add("");
+            lines.Add($"{mod.Name} matches its recorded deployment.");
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    private async Task RepairSelectedAsync()
+    {
+        var mod = _viewModel.Get(_selectedModId);
+        if (mod is not { Installed: true })
+        {
+            await Dialogs.Info(this, "Nothing to repair", "Select a deployed package first.");
+            return;
+        }
+
+        string? targetDir = await TargetDirOrWarnAsync();
+        if (targetDir is null)
+        {
+            return;
+        }
+
+        try
+        {
+            DeploymentAudit audit = await _viewModel.AuditAsync(mod, targetDir);
+            if (audit.NeedsRepair == 0)
+            {
+                await Dialogs.Info(this, "Nothing to repair",
+                    "Every deployed file already matches its package bytes.");
+                return;
+            }
+
+            string message = $"{audit.NeedsRepair} file(s) will be re-extracted from the package. "
+                + "Bytes changed outside the app are replaced; the original pre-deployment backups stay untouched.";
+            if (!await Dialogs.Confirm(this, "Repair deployed files", message, "Repair"))
+            {
+                return;
+            }
+
+            int repaired;
+            BeginBusy($"Repairing {mod.Name}…");
+            try
+            {
+                repaired = await _viewModel.RepairAsync(mod, targetDir);
+            }
+            finally
+            {
+                EndBusy();
+            }
+
+            RefreshAll();
+            await Dialogs.Info(this, "Repair complete", $"{repaired} file(s) restored from the package.");
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not repair files", exception.Message);
+        }
+    }
+
+    private async Task ReplaceSelectedAsync()
+    {
+        var mod = _viewModel.Get(_selectedModId);
+        if (mod is null)
+        {
+            return;
+        }
+
+        string? targetDir = mod.Installed ? await TargetDirOrWarnAsync() : null;
+        if (mod.Installed && targetDir is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = $"Replace {mod.Name} with a newer package",
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("ZIP packages") { Patterns = new[] { "*.zip" } },
+                    new FilePickerFileType("All files") { Patterns = new[] { "*" } },
+                },
+            });
+
+            string? path = picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return;
+            }
+
+            string detail = $"\u201c{mod.Name}\u201d will be replaced by {Path.GetFileName(path)}. "
+                + "Its load-order position, enabled state and saved values are kept. "
+                + (mod.Installed
+                    ? "It will be unloaded and the replacement deployed in one step."
+                    : "It is not currently deployed.");
+            if (!await Dialogs.Confirm(this, "Replace package", detail, "Replace"))
+            {
+                return;
+            }
+
+            BeginBusy($"Replacing {mod.Name}\u2026");
+            ModRecord replacement;
+            try
+            {
+                replacement = await _viewModel.ReplaceAsync(mod, path, targetDir);
+            }
+            finally
+            {
+                EndBusy();
+            }
+
+            _selectedModId = replacement.Id;
+            RefreshAll();
+            await Dialogs.Info(this, "Package replaced",
+                $"{replacement.Name} {replacement.Version} is in the library"
+                + (replacement.Installed ? " and deployed." : "."));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not replace package", exception.Message);
+        }
+    }
+
     /// <summary>
     /// True only when a deployed package can actually change a config file. An installed
     /// auto-deploy package has no manifest, so LoadMod would report success without writing

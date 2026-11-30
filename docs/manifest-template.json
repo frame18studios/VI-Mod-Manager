@@ -1,0 +1,39 @@
+{
+  "id": "example-mod",
+  "name": "Example Mod",
+  "version": "1.0.0",
+  "author": "Your name",
+  "description": "What this package changes. Every field here is inert data.",
+  "settings": [
+    { "key": "mode", "label": "Mode", "type": "choice", "default": "balanced", "options": ["quality", "balanced", "performance"] },
+    { "key": "enabled", "label": "Enable the extra pass", "type": "bool", "default": true }
+  ],
+  "config": { "file": "mods/example-mod/settings.json" },
+  "files": [
+    { "source": "payload/base.bin", "destination": "mods/example-mod/base.bin" }
+  ],
+  "file_groups": [
+    {
+      "id": "texture-2k",
+      "label": "2K textures",
+      "description": "Lower memory use",
+      "files": [
+        { "source": "payload/2k/texture.dds", "destination": "mods/example-mod/texture.dds" }
+      ]
+    },
+    {
+      "id": "texture-4k",
+      "label": "4K textures",
+      "description": "Sharper, larger",
+      "files": [
+        { "source": "payload/4k/texture.dds", "destination": "mods/example-mod/texture.dds" }
+      ]
+    }
+  ],
+  "patches": [
+    {
+      "file": "settings.ini",
+      "set": { "Graphics.Quality": "2" }
+    }
+  ]
+}

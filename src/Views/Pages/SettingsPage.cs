@@ -378,6 +378,18 @@ public partial class MainWindow
             SettingToggle(s => s.ConfirmUnload, (s, v) => { s.ConfirmUnload = v; _services.Settings.Save(); })));
         root.Children.Add(confirmCard);
 
+        var (deployCard, deployBody) = SectionCard("Deployment");
+        deployBody.Children.Add(ToggleRow(
+            "Hard-link deployed files",
+            "Link same-volume payloads instead of copying them. Any link failure falls back to a copy; the target and data folder must share a volume for links to apply.",
+            SettingToggle(s => s.UseTargetHardLinks, (s, value) =>
+            {
+                s.UseTargetHardLinks = value;
+                _services.Manager.UseTargetHardLinks = value;
+                _services.Settings.Save();
+            })));
+        root.Children.Add(deployCard);
+
         var (importCard, importBody) = SectionCard("Import defaults");
         importBody.Children.Add(ToggleRow("Verify SHA-256 on import", "Hash every archive on arrival.",
             SettingToggle(s => s.AutoVerifyImport, (s, v) => { s.AutoVerifyImport = v; _services.Settings.Save(); })));
@@ -622,6 +634,13 @@ public partial class MainWindow
         storageRow.Children.Add(openData);
         storageBody.Children.Add(storageRow);
         storageBody.Children.Add(Ui.Muted("VIMM_DATA_ROOT overrides this location at launch.", true, 11));
+
+        StorageUsage usage = _services.Manager.MeasureStorage();
+        storageBody.Children.Add(Ui.Muted(
+            $"{usage.Packages} package(s) · library {PackageFetcher.FormatBytes(usage.ModsBytes)} "
+            + $"· backups {PackageFetcher.FormatBytes(usage.BackupsBytes)} ({usage.BackupBlobs} blob(s)) "
+            + $"· payload cache {PackageFetcher.FormatBytes(usage.PayloadBytes)}",
+            true, 11.5));
 
         var settingsRow = new WrapPanel();
         settingsRow.Children.Add(Spaced(Ui.Btn("Open settings file", () =>

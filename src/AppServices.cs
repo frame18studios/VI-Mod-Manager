@@ -43,6 +43,7 @@ public sealed class AppServices
         Profiles = new JsonStore<ProfileDatabase>(Path.Combine(DataDir, "profiles.json"));
         ScriptSets = new JsonStore<ScriptSetDatabase>(Path.Combine(DataDir, "script-sets.json"));
         Manager = new ModManager(Mods, History, ModsDir, BackupsDir, Profiles, ScriptSets);
+        Manager.UseTargetHardLinks = Settings.Current.UseTargetHardLinks;
         Workspace = new WorkspaceServices(Manager, new TargetAdapterRegistry(Targets), AdaptersDir);
         ViewModel = new MainViewModel(Workspace);
     }
