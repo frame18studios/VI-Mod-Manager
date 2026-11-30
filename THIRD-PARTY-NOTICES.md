@@ -19,7 +19,7 @@ The following project is credited as an upstream reference for public format doc
 
 | Project | Author | Licence | Relationship |
 | --- | --- | --- | --- |
-| [PercyStar](https://github.com/rpatty-dev/PercyStar) — clean-room RPF9 (`9FPR`) explorer | rpatty-dev | See the upstream repository (copyleft); no code is reused here | Independent external tool, credited for format research only |
+| PercyStar — clean-room RPF9 (`9FPR`) explorer | rpatty-dev | See the upstream repository (copyleft); no code is reused here | Independent external tool, credited for format research only |
 
 If you later vendor or link any part of an upstream project, its licence terms apply to that code and this notice must be updated — a copyleft licence is not compatible with redistributing that code under this project's MIT licence without following its terms.
 

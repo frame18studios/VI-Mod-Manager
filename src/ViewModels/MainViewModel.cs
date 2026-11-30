@@ -36,9 +36,29 @@ public sealed class MainViewModel
     public IReadOnlyList<string> RequirementWarnings(ModRecord mod) =>
         ManifestRequirements.Warnings(ManifestFor(mod), mod, Mods);
     public IReadOnlyList<PackageFile> FilesFor(ModRecord mod) => Services.Library.FilesFor(mod);
+    public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => Services.Library.GroupsFor(mod);
+    public FomodModule? FomodFor(ModRecord mod) => Services.Library.FomodFor(mod);
+    public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids) =>
+        Services.Library.SelectFileGroups(mod, ids);
+    public IReadOnlyList<ConflictNode> ConflictTree() => Services.Library.ConflictTree();
+    public void SetFileOverride(string destination, string winnerId) =>
+        Services.Library.SetFileOverride(destination, winnerId);
+    public void ClearFileOverride(string destination) => Services.Library.ClearFileOverride(destination);
+    public IReadOnlyList<PackageDuplicateGroup> AnalyzePackageDuplicates() =>
+        Services.Library.AnalyzePackageDuplicates();
+    public PackageCompactResult CompactPackageDuplicates() => Services.Library.CompactPackageDuplicates();
+    public ScriptScanResult ScanScripts(string? folder) => Services.Library.ScanScripts(folder);
+    public void SetScriptEnabled(string folder, string relativePath, bool enabled) =>
+        Services.Library.SetScriptEnabled(folder, relativePath, enabled);
+    public IReadOnlyList<ScriptSet> ScriptSets() => Services.Library.ListScriptSets();
+    public ScriptSet SaveScriptSet(string name, string? folder) =>
+        Services.Library.SaveScriptSet(name, folder);
+    public ScriptSetResult ApplyScriptSet(ScriptSet set, string? folder) =>
+        Services.Library.ApplyScriptSet(set, folder);
+    public void DeleteScriptSet(ScriptSet set) => Services.Library.DeleteScriptSet(set);
 
-    public Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path) =>
-        Services.Library.ImportAsync(path);
+    public Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path, PackageSource? source = null) =>
+        Services.Library.ImportAsync(path, source);
 
     public Task<int> DeployAsync(ModRecord mod, string targetDir) =>
         Services.Deployment.DeployAsync(mod, targetDir);
@@ -61,6 +81,13 @@ public sealed class MainViewModel
     public TargetFolderInfo InspectTarget(string? folder) =>
         Services.Deployment.InspectTarget(folder);
 
+    public string OpaqueAdaptersDirectory => Services.Deployment.OpaqueAdaptersDir;
+    public OpaqueAdapterCatalog LoadOpaqueAdapters() => Services.Deployment.LoadOpaqueAdapters();
+    public OpaqueContainerScan ScanOpaqueContainers(string? folder) =>
+        Services.Deployment.ScanOpaqueContainers(folder);
+    public string ExportOpaqueManifest(string path, OpaqueContainerScan scan) =>
+        Services.Deployment.ExportOpaqueManifest(path, scan);
+
     public void Toggle(ModRecord mod, bool enabled) => Services.Library.Toggle(mod, enabled);
     public void Rename(ModRecord mod, string name) => Services.Library.Rename(mod, name);
     public bool Move(ModRecord mod, int delta) => Services.Library.Move(mod, delta);
@@ -80,6 +107,10 @@ public sealed class MainViewModel
     public ModProfile SaveProfile(string name) => Services.Profiles.Save(name);
     public int ApplyProfile(ModProfile profile, string? targetDir = null) =>
         Services.Profiles.Apply(profile, targetDir);
+    public ModpackDocument BuildModpack(string name, ModProfile? profile) =>
+        Services.Profiles.BuildModpack(name, profile);
+    public ModpackApplyResult ApplyModpack(ModpackDocument document) =>
+        Services.Profiles.ApplyModpack(document);
     public void RenameProfile(ModProfile profile, string name) => Services.Profiles.Rename(profile, name);
     public void DeleteProfile(ModProfile profile) => Services.Profiles.Delete(profile);
     public void ClearHistory() => Services.Manager.ClearHistory();

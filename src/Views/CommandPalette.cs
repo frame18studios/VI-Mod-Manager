@@ -61,7 +61,7 @@ public partial class MainWindow
                 () => _ = ShowConflictsAsync()));
             items.Add(new PaletteItem("Toggle density", "Compact or comfortable spacing", Icons.Customization,
                 ToggleDensity));
-            items.Add(new PaletteItem("Target folder", "Set or inspect the deployment folder", Icons.FolderOpen,
+            items.Add(new PaletteItem("Target folder", "Set or inspect the mod deployment folder", Icons.FolderOpen,
                 () => Go(4)));
             items.Add(new PaletteItem("Appearance", "Theme, colour, corner style, density", Icons.Palette,
                 () => Go(6)));

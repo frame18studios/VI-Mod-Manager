@@ -36,7 +36,16 @@ public sealed record Conflict(
     string First,
     string Second,
     string FirstId = "",
-    string SecondId = "");
+    string SecondId = "",
+    string WinnerId = "");
+
+/// <summary>One contested destination and every package that claims it.</summary>
+public sealed record ConflictNode(
+    string Destination,
+    IReadOnlyList<(string Id, string Name)> Claimants,
+    string WinnerId,
+    string WinnerName,
+    bool IsOverridden);
 
 public sealed class ModManager
 {
@@ -49,9 +58,11 @@ public sealed class ModManager
     public JsonStore<ModDatabase> Store { get; }
     public JsonStore<HistoryDatabase> History { get; }
     public JsonStore<ProfileDatabase>? Profiles { get; }
+    public JsonStore<ScriptSetDatabase> ScriptSetStore { get; }
     public string ModsDir { get; }
     public string BackupsDir { get; }
     public PackageCache Cache { get; } = new();
+    public LibraryCompactor Compactor { get; }
 
     /// <summary>
     /// Returns available bytes on the volume that contains a target path. Replaceable in tests so
@@ -98,18 +109,21 @@ public sealed class ModManager
         JsonStore<HistoryDatabase> history,
         string modsDir,
         string backupsDir,
-        JsonStore<ProfileDatabase>? profiles = null)
+        JsonStore<ProfileDatabase>? profiles = null,
+        JsonStore<ScriptSetDatabase>? scriptSets = null)
     {
         Store = store;
         History = history;
         Profiles = profiles;
+        string dataDir = Path.GetDirectoryName(Store.FilePath)
+            ?? throw new InvalidOperationException("The library database has no parent directory.");
+        ScriptSetStore = scriptSets ?? new JsonStore<ScriptSetDatabase>(Path.Combine(dataDir, "script-sets.json"));
         ModsDir = Path.GetFullPath(modsDir);
         BackupsDir = Path.GetFullPath(backupsDir);
+        Compactor = new LibraryCompactor(ModsDir);
         Directory.CreateDirectory(ModsDir);
         Directory.CreateDirectory(BackupsDir);
 
-        string dataDir = Path.GetDirectoryName(Store.FilePath)
-            ?? throw new InvalidOperationException("The library database has no parent directory.");
         _journal = new DeploymentJournalStore(dataDir);
         AppLog.Configure(Path.Combine(dataDir, "logs"));
         RecoverPendingOperation();
@@ -401,7 +415,86 @@ public sealed class ModManager
     public ModRecord? Get(string? id) =>
         id is null ? null : SnapshotMods().FirstOrDefault(mod => mod.Id == id);
 
-    public (ModRecord Record, PackageContents Info) ImportPackage(string packagePath)
+    /// <summary>Read-only view of byte-identical package archives in the private library folder.</summary>
+    public IReadOnlyList<PackageDuplicateGroup> AnalyzePackageDuplicates() =>
+        Compactor.Analyze(SnapshotMods());
+
+    /// <summary>
+    /// Explicit opt-in pass that replaces verified duplicate archives with hard links. It never
+    /// touches the deployment target or rewrites package records.
+    /// </summary>
+    public PackageCompactResult CompactPackageDuplicates()
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        var result = Compactor.Compact(SnapshotMods());
+        if (result.Linked > 0)
+        {
+            AppLog.Info($"Deduplicated {result.Linked} package(s); about {result.ReclaimedBytes} byte(s) reclaimed.");
+            AddHistory("Storage deduplicated", $"{result.Linked} package(s)",
+                $"~{result.ReclaimedBytes:N0} byte(s) reclaimed");
+        }
+
+        return result;
+    }
+
+    /// <summary>Read-only inventory of user-supplied script files in a target folder.</summary>
+    public ScriptScanResult ScanScripts(string? folder) => ScriptFiles.Scan(folder);
+
+    /// <summary>Renames one user-supplied script file; no loader, injection or process change.</summary>
+    public void SetScriptEnabled(string folder, string relativePath, bool enabled)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        ScriptFiles.SetEnabled(folder, relativePath, enabled);
+        AppLog.Info($"Script {(enabled ? "enabled" : "disabled")}: {relativePath} in {folder}");
+        AddHistory(enabled ? "Script enabled" : "Script disabled", relativePath);
+    }
+
+    public IReadOnlyList<ScriptSet> ListScriptSets() => ScriptSets.List(ScriptSetStore);
+
+    /// <summary>Saves the current .asi file names; no script bytes are copied.</summary>
+    public ScriptSet SaveScriptSet(string name, string folder)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        ScriptSet set = ScriptSets.Capture(ScriptSetStore, name, folder);
+        AppLog.Info($"Script set saved: {set.Name} ({set.Files.Count} file(s)).");
+        AddHistory("Script set saved", set.Name, $"{set.Files.Count} script(s)");
+        return set;
+    }
+
+    /// <summary>Applies a saved set by renaming files only; no loader or process change.</summary>
+    public ScriptSetResult ApplyScriptSet(ScriptSet set, string folder)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        ScriptSetResult result = ScriptSets.Apply(set, folder);
+        if (result.Applied > 0)
+        {
+            AppLog.Info($"Script set applied: {set.Name} ({result.Applied} rename(s)).");
+            AddHistory("Script set applied", set.Name,
+                $"{result.Applied} renamed, {result.Skipped} skipped");
+        }
+
+        return result;
+    }
+
+    public void DeleteScriptSet(ScriptSet set)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        ScriptSets.Delete(ScriptSetStore, set);
+        AppLog.Info($"Script set deleted: {set.Name}.");
+        AddHistory("Script set deleted", set.Name);
+    }
+
+    public (ModRecord Record, PackageContents Info) ImportPackage(string packagePath, PackageSource? source = null)
     {
         using var operation = EnterOperation();
         EnsureRecovered();
@@ -417,7 +510,7 @@ public sealed class ModManager
             {
                 string folder = Path.Combine(parent, Path.GetFileNameWithoutExtension(packagePath));
                 Archives.ExtractTo(packagePath, folder);
-                return ImportCore(folder);
+                return ImportCore(folder, source);
             }
             finally
             {
@@ -425,10 +518,10 @@ public sealed class ModManager
             }
         }
 
-        return ImportCore(packagePath);
+        return ImportCore(packagePath, source);
     }
 
-    private (ModRecord Record, PackageContents Info) ImportCore(string packagePath)
+    private (ModRecord Record, PackageContents Info) ImportCore(string packagePath, PackageSource? source)
     {
         if (string.IsNullOrWhiteSpace(packagePath))
         {
@@ -441,7 +534,7 @@ public sealed class ModManager
             throw new PackageException("Package file or folder not found.");
         }
 
-        // OpenIV packages are inert data. Translate the declarative loose adds only; archive,
+        // .oiv packages are inert data. Translate the declarative loose adds only; archive,
         // text and script commands are reported, never executed or partially reconstructed.
         OivTranslation? oiv = !folder && OivPackage.IsOiv(packagePath)
             ? OivPackage.Translate(packagePath)
@@ -603,6 +696,10 @@ public sealed class ModManager
             FileCount = info.Entries.Count,
             Sha256 = Hashing.Sha256File(destination),
             Priority = existing.Count == 0 ? 0 : existing.Max(mod => mod.Priority) + 1,
+            SourceUrl = source?.Url is string url && url.Length > 0 ? url : "",
+            SourceETag = source?.ETag ?? "",
+            SourceLastModified = source?.LastModified ?? "",
+            SourceLength = source?.Length,
         };
 
         if (oivNote.Length > 0)
@@ -734,6 +831,7 @@ public sealed class ModManager
         lock (_stateGate)
         {
             Store.Current.Mods.RemoveAll(candidate => candidate.Id == mod.Id);
+            Store.Current.FileOverrides.RemoveAll(overrideEntry => overrideEntry.WinnerId == mod.Id);
             Store.Save();
         }
 
@@ -761,21 +859,16 @@ public sealed class ModManager
         var conflicts = new List<Conflict>();
         foreach (var mod in SnapshotMods().Where(mod => mod.Enabled && (mod.HasManifest || mod.AutoDeploy)))
         {
-            // FilesFor decides whether a manifest, auto-detected pairs, or neither apply. A null
-            // manifest is a legitimate manifest-free auto-deploy package and still claims paths.
+            // Conflicts inspect the package's full claim set: a per-file override still leaves an
+            // overlap in the tree, it just changes who wins it.
             List<PackageFile> files;
             try
             {
-                files = FilesFor(mod);
+                files = FilesFor(mod, honorOverrides: false);
             }
             catch (PackageException)
             {
                 // A damaged or manually edited package cannot claim destinations.
-                continue;
-            }
-
-            if (files.Count == 0)
-            {
                 continue;
             }
 
@@ -784,7 +877,12 @@ public sealed class ModManager
                 if (owners.TryGetValue(file.Destination, out var owner))
                 {
                     conflicts.Add(new Conflict(
-                        file.Destination, owner.Name, mod.Name, owner.Id, mod.Id));
+                        file.Destination,
+                        owner.Name,
+                        mod.Name,
+                        owner.Id,
+                        mod.Id,
+                        FileOverrideFor(file.Destination) ?? ""));
                 }
                 else
                 {
@@ -794,6 +892,67 @@ public sealed class ModManager
         }
 
         return conflicts;
+    }
+
+    /// <summary>
+    /// Groups every contested destination with all claimants and its active winner. This is the
+    /// read-only model behind the per-file override tree; it never changes the target folder.
+    /// </summary>
+    public IReadOnlyList<ConflictNode> ConflictTree()
+    {
+        var claims = new Dictionary<string, List<(string Id, string Name, int Priority)>>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in SnapshotMods().Where(mod => mod.Enabled && (mod.HasManifest || mod.AutoDeploy)))
+        {
+            List<PackageFile> files;
+            try
+            {
+                files = FilesFor(mod, honorOverrides: false);
+            }
+            catch (PackageException)
+            {
+                continue;
+            }
+
+            foreach (var file in files)
+            {
+                if (!claims.TryGetValue(file.Destination, out var list))
+                {
+                    list = new List<(string, string, int)>();
+                    claims[file.Destination] = list;
+                }
+
+                if (!list.Any(claim => claim.Id == mod.Id))
+                {
+                    list.Add((mod.Id, mod.Name, mod.Priority));
+                }
+            }
+        }
+
+        var result = new List<ConflictNode>();
+        foreach (var (destination, list) in claims)
+        {
+            if (list.Count < 2)
+            {
+                continue;
+            }
+
+            string? overrideId = FileOverrideFor(destination);
+            var claimants = list.Select(claim => (claim.Id, claim.Name)).ToList();
+            var winner = overrideId is not null && list.Any(claim => claim.Id == overrideId)
+                ? list.First(claim => claim.Id == overrideId)
+                : list.OrderByDescending(claim => claim.Priority)
+                    .ThenByDescending(claim => claim.Name, StringComparer.OrdinalIgnoreCase)
+                    .First();
+            result.Add(new ConflictNode(
+                destination,
+                claimants,
+                winner.Id,
+                winner.Name,
+                overrideId is not null && overrideId == winner.Id));
+        }
+
+        return result.OrderBy(node => node.Destination, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     // ------------------------------------------------------------------ packages
@@ -814,29 +973,116 @@ public sealed class ModManager
         return File.Exists(package) ? Cache.Schema(package) : new List<ConfigField>();
     }
 
-    /// <summary>Files declared by the manifest, or auto-detected pairs for manifest-free packages.</summary>
-    public List<PackageFile> FilesFor(ModRecord mod)
+    /// <summary>Manifest mappings, chosen variants, and active per-file assignments.</summary>
+    public List<PackageFile> FilesFor(ModRecord mod, bool honorOverrides = true)
     {
         var manifest = ManifestFor(mod);
+        List<PackageFile> files;
         if (manifest is not null)
         {
-            return Packages.Files(manifest);
+            files = ConditionalFiles.Files(
+                manifest,
+                mod.UseDefaultFileGroups ? null : mod.SelectedFileGroups);
         }
-
-        if (!mod.AutoDeploy)
+        else
         {
-            return new List<PackageFile>();
+            if (!mod.AutoDeploy)
+            {
+                return new List<PackageFile>();
+            }
+
+            files = new List<PackageFile>();
+            foreach (var file in mod.AutoFiles)
+            {
+                files.Add(new PackageFile(Paths.SafeRelative(file.Source), Paths.SafeRelative(file.Destination)));
+            }
+
+            Packages.ValidateDestinations(files);
         }
 
-        var files = new List<PackageFile>();
-        foreach (var file in mod.AutoFiles)
+        if (!honorOverrides)
         {
-            files.Add(new PackageFile(Paths.SafeRelative(file.Source), Paths.SafeRelative(file.Destination)));
+            return files;
         }
 
-        Packages.ValidateDestinations(files);
-        return files;
+        return files.Where(file =>
+        {
+            string? assigned = FileOverrideFor(file.Destination);
+            return assigned is null || string.Equals(assigned, mod.Id, StringComparison.Ordinal);
+        }).ToList();
     }
+
+    /// <summary>Optional file groups offered by this package's manifest.</summary>
+    public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => ConditionalFiles.Parse(ManifestFor(mod));
+
+    /// <summary>A read-only view of a FOMOD wizard, if the package happens to include one.</summary>
+    public FomodModule? FomodFor(ModRecord mod) =>
+        FomodParser.ReadFromPackage(Path.Combine(ModsDir, mod.Package));
+
+    /// <summary>Stores chosen variant ids after dropping ids the manifest no longer has.</summary>
+    public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids)
+    {
+        var known = GroupsFor(mod).Select(group => group.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selected = ids.Where(id => known.Contains(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        lock (_stateGate)
+        {
+            mod.SelectedFileGroups = selected;
+            mod.UseDefaultFileGroups = false;
+            Store.Save();
+        }
+    }
+
+    /// <summary>Assigns one contested destination to a specific package, bypassing load order.</summary>
+    public void SetFileOverride(string destination, string winnerId)
+    {
+        string safe = Paths.SafeRelative(destination);
+        if (string.IsNullOrWhiteSpace(winnerId))
+        {
+            throw new PackageException("Choose a package to win this file.");
+        }
+
+        lock (_stateGate)
+        {
+            var mod = Store.Current.Mods.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, winnerId, StringComparison.Ordinal));
+            if (mod is null)
+            {
+                throw new PackageException("That package is no longer in the library.");
+            }
+
+            if (!FilesFor(mod, honorOverrides: false).Any(file =>
+                    string.Equals(file.Destination, safe, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new PackageException("That package does not deploy this destination.");
+            }
+
+            Store.Current.FileOverrides.RemoveAll(existing =>
+                string.Equals(existing.Destination, safe, StringComparison.OrdinalIgnoreCase));
+            Store.Current.FileOverrides.Add(new FileOverride { Destination = safe, WinnerId = winnerId });
+            Store.Save();
+        }
+    }
+
+    /// <summary>Returns a contested destination to automatic load-order resolution.</summary>
+    public void ClearFileOverride(string destination)
+    {
+        string safe = Paths.SafeRelative(destination);
+        lock (_stateGate)
+        {
+            Store.Current.FileOverrides.RemoveAll(existing =>
+                string.Equals(existing.Destination, safe, StringComparison.OrdinalIgnoreCase));
+            Store.Save();
+        }
+    }
+
+    private string? FileOverrideFor(string destination) => Store.Current.FileOverrides
+        .FirstOrDefault(existing =>
+            string.Equals(existing.Destination, destination, StringComparison.OrdinalIgnoreCase))?.WinnerId;
 
     public string DeployableSummary(ModRecord mod)
     {
@@ -970,7 +1216,15 @@ public sealed class ModManager
             files = FilesFor(mod);
             if (files.Count == 0)
             {
-                plan.Blockers.Add("This package contains no deployable files.");
+                if (FilesFor(mod, honorOverrides: false).Count == 0)
+                {
+                    plan.Blockers.Add("This package contains no deployable files.");
+                }
+                else
+                {
+                    plan.Warnings.Add(
+                        "Every file in this package is assigned to another package by a per-file override; nothing will be deployed.");
+                }
             }
         }
         catch (PackageException exception)
@@ -1075,7 +1329,10 @@ public sealed class ModManager
             if (owner is not null)
             {
                 entry.ConflictOwner = owner;
-                plan.Warnings.Add($"{owner} also deploys {file.Destination}; it will be overwritten.");
+                string reason = FileOverrideFor(file.Destination) is not null
+                    ? "a per-file override gives this package the path"
+                    : "load order gives this package the path";
+                plan.Warnings.Add($"{owner} also deploys {file.Destination}; it will be overwritten ({reason}).");
             }
         }
 
@@ -1206,7 +1463,7 @@ public sealed class ModManager
         }
 
         var files = FilesFor(mod);
-        if (files.Count == 0)
+        if (files.Count == 0 && FilesFor(mod, honorOverrides: false).Count == 0)
         {
             throw new InvalidOperationException("This package contains no deployable files.");
         }
@@ -2391,6 +2648,96 @@ public sealed class ModManager
         return applied;
     }
 
+    public ModpackDocument BuildModpack(string name, ModProfile? profile) =>
+        ModpackBundles.Build(name, ListMods(), profile, Store.Current.FileOverrides);
+
+    /// <summary>
+    /// Applies a metadata-only modpack to mods that are already in the library. Entries whose
+    /// packages are not installed are returned so the caller can offer their download links.
+    /// </summary>
+    public ModpackApplyResult ApplyModpack(ModpackDocument document)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        var mods = SnapshotMods();
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        var missing = new List<ModpackEntry>();
+        var warnings = new List<string>(document.Warnings);
+        int applied = 0;
+        int order = 0;
+
+        foreach (ModpackEntry entry in document.Entries)
+        {
+            ModRecord? mod = ModpackBundles.FindMatch(entry, mods);
+            if (mod is null || !matched.Add(mod.Id))
+            {
+                missing.Add(entry);
+                continue;
+            }
+
+            mod.Enabled = entry.Enabled;
+            mod.Priority = order++;
+
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            List<ConfigField> schema = SchemaFor(mod);
+            foreach (var pair in entry.Config)
+            {
+                ConfigField? field = schema.FirstOrDefault(candidate => candidate.Key == pair.Key);
+                values[pair.Key] = field is null ? pair.Value : ModConfig.Coerce(field, pair.Value);
+            }
+
+            mod.Config = values;
+
+            var knownGroups = GroupsFor(mod).Select(group => group.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            mod.UseDefaultFileGroups = entry.UseDefaultGroups;
+            mod.SelectedFileGroups = entry.SelectedGroups
+                .Where(group => knownGroups.Contains(group))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (entry.Sha256.Length > 0
+                && !string.Equals(entry.Sha256, mod.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add($"{mod.Name}: the local package hash differs from the shared list.");
+            }
+
+            applied++;
+        }
+
+        Store.Current.FileOverrides.Clear();
+        foreach (ModpackFileOverride shared in document.FileOverrides)
+        {
+            ModRecord? winner = mods.FirstOrDefault(mod =>
+                string.Equals(mod.Name, shared.Winner, StringComparison.OrdinalIgnoreCase));
+            if (winner is null || !matched.Contains(winner.Id))
+            {
+                warnings.Add($"Skipped a per-file override for {shared.Winner}: that package is not in this modpack.");
+                continue;
+            }
+
+            try
+            {
+                SetFileOverride(shared.Destination, winner.Id);
+            }
+            catch (PackageException exception)
+            {
+                warnings.Add($"Skipped a per-file override: {exception.Message}");
+            }
+        }
+
+        int tail = 1000;
+        foreach (ModRecord mod in mods.Where(mod => !matched.Contains(mod.Id)))
+        {
+            mod.Priority = tail++;
+        }
+
+        Store.Save();
+        AddHistory("Modpack applied", document.Name, $"{applied} matched, {missing.Count} to fetch");
+        return new ModpackApplyResult(applied, missing, warnings);
+    }
+
     public void RenameProfile(ModProfile profile, string name)
     {
         using var operation = EnterOperation();
@@ -2424,7 +2771,9 @@ public sealed class ModManager
     }
 
     // ------------------------------------------------------------------ async IO
-    public Task<(ModRecord Record, PackageContents Info)> ImportPackageAsync(string path) => Task.Run(() => ImportPackage(path));
+    public Task<(ModRecord Record, PackageContents Info)> ImportPackageAsync(
+        string path,
+        PackageSource? source = null) => Task.Run(() => ImportPackage(path, source));
     public Task<int> InstallAsync(ModRecord mod, string targetDir) => Task.Run(() => Install(mod, targetDir));
     public Task<LoadOutcome> LoadModAsync(ModRecord mod, string targetDir) => Task.Run(() => LoadMod(mod, targetDir));
     public Task<LoadSummary> LoadAllAsync(string targetDir) => Task.Run(() => LoadAll(targetDir));

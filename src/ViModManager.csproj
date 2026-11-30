@@ -8,11 +8,11 @@
     <AssemblyName>ViModManager</AssemblyName>
     <RootNamespace>ViModManager</RootNamespace>
     <Product>VI Mod Manager</Product>
-    <Version>0.3</Version>
-    <FileVersion>0.3.0.0</FileVersion>
-    <AssemblyVersion>0.3.0.0</AssemblyVersion>
+    <Version>0.4</Version>
+    <FileVersion>0.4</FileVersion>
+    <AssemblyVersion>0.4</AssemblyVersion>
 
-    <Description>General-purpose local package library and reversible file-deployment workbench.</Description>
+    <Description>GTA VI mod manager with a local package library and reversible mod deployment.</Description>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationIcon>Assets/vimm-icon.ico</ApplicationIcon>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>

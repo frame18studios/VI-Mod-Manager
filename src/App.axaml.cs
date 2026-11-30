@@ -22,6 +22,15 @@ public partial class App : Application
         {
             if (!DataRootLock.TryAcquire(AppServices.ResolveRoot(), out var lockHandle, out string? reason))
             {
+                // A second launch from vmm:// only delivers its link through the data root. The
+                // running instance is watching that folder, so this process exits quietly.
+                if (Program.HasProtocolRequest)
+                {
+                    desktop.Shutdown();
+                    base.OnFrameworkInitializationCompleted();
+                    return;
+                }
+
                 desktop.MainWindow = BuildAlreadyRunningWindow(desktop, reason);
                 base.OnFrameworkInitializationCompleted();
                 return;

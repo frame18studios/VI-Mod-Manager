@@ -1,3 +1,26 @@
+# VI Mod Manager — v0.4
+
+v0.4 is published. Previous published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3).
+
+## What's new
+
+- **Install links** — opt-in, per-user `vmm://install?url=…` handler opens validated HTTPS links in the existing queued importer.
+- **Shareable modlists** — `.vmmpack` exports a profile's load order, enabled state, variables, variants, per-file winners and saved links as metadata only; import matches local packages and can fetch the missing ones.
+- **Link checks** — opt-in **Check for updates** re-queries saved public source pages and download headers one link at a time and flags changed ETag, date or size as a possible update.
+- **Conditional installs** — manifest `file_groups` let users pick variants such as texture size or lighting preset; FOMOD options are shown as a read-only preview only.
+- **Per-file conflict control** — pin a winning package for each contested destination instead of relying only on load order.
+- **Manifest lint** — the Mod Maker flags invalid settings, missing names, unreadable dependencies and path collisions before packaging.
+- **Library deduplication** — an opt-in pass re-hashes byte-identical archives and links them with Windows hard links; changed or locked files are skipped.
+- **File-only script management** — user-supplied `.asi` files can be renamed to `.asi.disabled` and back in the target folder; no loader, injection or online-mode claim.
+- **Saved script sets** — record the current `.asi` file names and reapply them by renaming only; no script bytes are stored and no loader is installed. Keep scripts disabled while playing online.
+- **Opaque container handoff** — built-in `.rpf`/`.rpf9` rules plus data-only `*.vmmadapter.json` descriptors inventory whole files by name and size; copy paths or export a JSON list. Nothing parses a container, runs a descriptor or launches an external tool.
+
+## Fixes
+
+- URL imports now save their source link and response validators, so modlists and update checks have a reliable baseline.
+
+Verification: `dotnet build ViModManager.slnx -v q --nologo` — 0 warnings, 0 errors; `dotnet test ViModManager.slnx -c Release -v q --nologo` — 189/189 passed. Local reference EXEs report `0.4`.
+
 # VI Mod Manager — v0.3
 
 Published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3). Previous release: [v0.2](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2).

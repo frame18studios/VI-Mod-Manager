@@ -12,6 +12,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ViModManager.Core;
 using ViModManager.Models;
 
@@ -112,7 +113,77 @@ public partial class MainWindow
         return card;
     }
 
+    // ------------------------------------------------------------ browser links
+
+    private void SetupProtocolLinks()
+    {
+        string directory = UriProtocol.RequestDirectory();
+        if (Directory.Exists(directory))
+        {
+            _protocolWatcher = new FileSystemWatcher(directory, "vimm-link-*.txt")
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
+                EnableRaisingEvents = true,
+            };
+            _protocolWatcher.Created += (_, _) => Dispatcher.UIThread.Post(ProcessQueuedProtocolLinks);
+            _protocolWatcher.Changed += (_, _) => Dispatcher.UIThread.Post(ProcessQueuedProtocolLinks);
+            Closed += (_, _) => _protocolWatcher.Dispose();
+        }
+
+        // A link can be waiting from this launch, or arrive while the window is still opening.
+        // Queue it now but only show the importer once the window can host a dialog.
+        Opened += (_, _) =>
+        {
+            _windowReady = true;
+            ProcessQueuedProtocolLinks();
+        };
+    }
+
+    private void ProcessQueuedProtocolLinks()
+    {
+        foreach (string link in UriProtocol.TakePending())
+        {
+            _protocolLinks.Enqueue(link);
+        }
+
+        if (_windowReady)
+        {
+            _ = DrainProtocolLinksAsync();
+        }
+    }
+
+    private async Task DrainProtocolLinksAsync()
+    {
+        if (_protocolImportRunning)
+        {
+            return;
+        }
+
+        _protocolImportRunning = true;
+        try
+        {
+            while (_protocolLinks.Count > 0)
+            {
+                string link = _protocolLinks.Dequeue();
+                try
+                {
+                    await ImportFromUrlAsync(link);
+                }
+                catch (Exception exception)
+                {
+                    await Dialogs.Info(this, "Browser link", exception.Message);
+                }
+            }
+        }
+        finally
+        {
+            _protocolImportRunning = false;
+        }
+    }
+
     // ------------------------------------------------------------ url import
+
+    private Task ImportFromUrlAsync() => ImportFromUrlAsync(null);
 
     private long EffectiveDownloadLimitBytes() =>
         Settings.AutoDownloadLimit
@@ -120,7 +191,7 @@ public partial class MainWindow
             : Math.Clamp(Settings.MaxDownloadMb, AppSettings.MinDownloadMb, AppSettings.MaxDownloadMbLimit)
                 * 1024L * 1024L;
 
-    private async Task ImportFromUrlAsync()
+    private async Task ImportFromUrlAsync(string? initialUrl)
     {
         Window dialog = CreateStudioWindow("Import from a link", 660, out StackPanel body);
         body.Children.Add(Ui.Muted(
@@ -133,6 +204,7 @@ public partial class MainWindow
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             Height = 64,
+            Text = initialUrl ?? "",
         };
         body.Children.Add(url);
 
@@ -447,7 +519,7 @@ public partial class MainWindow
                 foreach (FetchedPackage item in queue.ToList())
                 {
                     status.Text = $"Importing {item.SuggestedName}…";
-                    var (record, _) = await Task.Run(() => _viewModel.ImportAsync(item.Path));
+                    var (record, _) = await Task.Run(() => _viewModel.ImportAsync(item.Path, PackageSource.From(item)));
                     imported = record;
                     queue.Remove(item);
                     TryDeleteFetched(item.Path);
@@ -559,6 +631,11 @@ public partial class MainWindow
         var config = Ui.Field("Optional, e.g. mods/neon-nights/settings.json");
         body.Children.Add(Labeled("OPTIONAL CONFIG TARGET", config));
 
+        var lint = Ui.Muted("", true, 11.5);
+        body.Children.Add(lint);
+        name.TextChanged += (_, _) => RefreshLint();
+        config.TextChanged += (_, _) => RefreshLint();
+
         var buildProgress = new ProgressBar
         {
             Minimum = 0,
@@ -613,6 +690,37 @@ public partial class MainWindow
             status.IsVisible = false;
         }
 
+        void RefreshLint()
+        {
+            var fileArray = new JsonArray();
+            for (int index = 0; index < rows.Count; index++)
+            {
+                fileArray.Add(new JsonObject
+                {
+                    ["source"] = $"payload/{index + 1:D2}-{Path.GetFileName(rows[index].Source)}",
+                    ["destination"] = rows[index].Destination.Text ?? "",
+                });
+            }
+
+            var preview = new JsonObject
+            {
+                ["id"] = ModBuilder.SuggestId(name.Text ?? ""),
+                ["name"] = name.Text ?? "",
+                ["files"] = fileArray,
+            };
+            if (!string.IsNullOrWhiteSpace(config.Text))
+            {
+                preview["config"] = new JsonObject { ["file"] = config.Text };
+            }
+
+            var issues = ManifestLinter.Lint(preview);
+            lint.Foreground = Ui.Brush(ManifestLinter.HasErrors(issues) ? "WarnBrush" : "MutedBrush");
+            lint.Text = issues.Count == 0
+                ? "Manifest check: clean."
+                : "Manifest check:\n" + string.Join("\n", issues.Take(8)
+                    .Select(issue => $"  {issue.Severity}: {issue.Message}"));
+        }
+
         void UpdateTotal()
         {
             long total = 0;
@@ -631,6 +739,7 @@ public partial class MainWindow
             filesTitle.Text = rows.Count == 0 ? "Files" : $"Files · {rows.Count}";
             totalLabel.Text = rows.Count == 0 ? "" : $"Total {PackageFetcher.FormatBytes(total)}";
             totalLabel.Foreground = Ui.Brush(total > 1024L * 1024 * 1024 ? "WarnBrush" : "MutedBrush");
+            RefreshLint();
         }
 
         void AddRow(string path)
@@ -642,6 +751,7 @@ public partial class MainWindow
 
             string destinationHint = $"mods/{ModBuilder.SuggestId(name.Text ?? "")}/{Path.GetFileName(path)}";
             var destination = Ui.Field("path inside the target folder", destinationHint);
+            destination.TextChanged += (_, _) => RefreshLint();
 
             long length = 0;
             try
@@ -741,6 +851,13 @@ public partial class MainWindow
             }
 
             error.IsVisible = false;
+            RefreshLint();
+            if (lint.Text?.Contains("error:", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                ShowError("Fix the manifest errors above before building the package.");
+                return;
+            }
+
             building = true;
             build.IsEnabled = false;
             addFiles.IsEnabled = false;
@@ -814,6 +931,7 @@ public partial class MainWindow
 
         dialog.Closed += (_, _) => buildCts?.Cancel();
 
+        RefreshLint();
         await dialog.ShowDialog(this);
         SelectImported(imported);
     }

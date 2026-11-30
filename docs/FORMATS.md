@@ -17,7 +17,7 @@ It is a factual support matrix, not a roadmap promise.
 | `.oiv` | Parsed as inert data only: a root `assembly.xml` contributes plain loose `<add>` files; archive, text and script commands are refused and never executed. |
 | `.rpf`, `.ytd`, `.ydd`, `.yft`, `.ymap`, `.meta`, `.pak`, `.dds`, `.png`, `.dll`, `.lua`, … | Treated as **opaque payload bytes**. They are copied to a destination you chose and restored on unload. Nothing is decoded, executed or rewritten. |
 
-That last row is the whole design: the manager moves files safely and reversibly. It is not an
+That last row is the whole design: the manager deploys mod files safely and reversibly. It is not an
 asset editor, and it does not need to understand a texture or a model to deploy one.
 
 A manifest may also declare `requires`, `manager_version` and `game_version`. These are read as
@@ -29,19 +29,33 @@ For the current local workflow, a GTA VI Xbox folder launched by an external run
 target folder. The app can observe known executable names there and deploy loose files. It does
 not identify an official PC SKU, claim compatibility, or rewrite `.rpf`/`.rpf9` containers.
 
+## Whole-file handoff
+
+The Target page can list registered whole-file types in that folder by name and size. It can copy
+a path or export a metadata-only JSON inventory for an external tool you choose; the manager
+itself opens no container and launches no tool. `.rpf` and `.rpf9` are built in. Extra labels come
+from bounded, data-only descriptors in `data/adapters/*.vmmadapter.json`:
+
+```json
+{
+  "id": "my-type",
+  "name": "My opaque type",
+  "extensions": [ ".ext" ],
+  "note": "Whole file only."
+}
+```
+
+Only those four fields are accepted. Unknown fields — including commands, DLL paths or tool
+arguments — are refused, as are duplicate ids or extensions. A descriptor changes the inventory
+label only; it does not add parsing, decryption, rebuilding or execution.
+
 ## Why RPF9 is different
 
 `.rpf` and `.rpf9` files are handled as **single opaque payloads**. The manager does not list,
-parse, decrypt or rebuild their contents, and it ships no container reader, no keys, no
-key-extraction routines, and no material from pre-release builds. It can copy a whole container
-to a destination and restore that exact file on unload.
-
-To inspect what is inside an RPF9 archive, use an external explorer such as
-[PercyStar](https://github.com/rpatty-dev/PercyStar). It is an independent third-party project
-under its own non-commercial copyleft licence. VI Mod Manager does not bundle it, reuse its code,
-invoke it, or claim any compatibility with it. Use it only with archives you are authorized to
-inspect, and follow its licence and the terms of the software involved. The project is credited
-in `THIRD-PARTY-NOTICES.md` as a reference only.
+parse, decrypt or rebuild their contents, and it ships no container reader, no keys or
+key-extraction routines. It can copy a whole container to a destination and restore that exact
+file on unload. VI Mod Manager makes no recommendation about third-party archive tools and claims
+no compatibility with them.
 
 This project does not implement RPF9 reading, repacking, or asset editing:
 

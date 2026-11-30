@@ -20,6 +20,12 @@ public sealed class ModRecord
     public int Priority { get; set; }
     public string Kind { get; set; } = "Other";
 
+    /// <summary>HTTPS link this package was fetched from, if any. Never a local file path.</summary>
+    public string SourceUrl { get; set; } = "";
+    public string SourceETag { get; set; } = "";
+    public string SourceLastModified { get; set; } = "";
+    public long? SourceLength { get; set; }
+
     /// <summary>
     /// When true a manifest-less package deploys every safe ZIP entry as a loose file.
     /// Turn this off to keep such a package catalogued but inert.
@@ -32,6 +38,13 @@ public sealed class ModRecord
     /// <summary>Inert dependency/version declarations read from the manifest, never executed.</summary>
     public List<PackageRequirement> Requirements { get; set; } = new();
 
+    /// <summary>
+    /// Optional file group ids chosen from a manifest's <c>file_groups</c>. The separate flag keeps
+    /// an explicit "no groups" choice distinct from "use the manifest defaults".
+    /// </summary>
+    public List<string> SelectedFileGroups { get; set; } = new();
+    public bool UseDefaultFileGroups { get; set; } = true;
+
     public Dictionary<string, string> Config { get; set; } = new();
     public List<InstalledFile> InstalledFiles { get; set; } = new();
     public string? InstallId { get; set; }
@@ -42,6 +55,13 @@ public sealed class AutoFile
 {
     public string Source { get; set; } = "";
     public string Destination { get; set; } = "";
+}
+
+/// <summary>A per-destination winner chosen in the conflict tree instead of by load order.</summary>
+public sealed class FileOverride
+{
+    public string Destination { get; set; } = "";
+    public string WinnerId { get; set; } = "";
 }
 
 public sealed class InstalledFile
@@ -67,4 +87,5 @@ public sealed class InstalledFile
 public sealed class ModDatabase
 {
     public List<ModRecord> Mods { get; set; } = new();
+    public List<FileOverride> FileOverrides { get; set; } = new();
 }

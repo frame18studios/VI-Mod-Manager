@@ -13,27 +13,27 @@
   <img alt="Avalonia 11" src="https://img.shields.io/badge/Avalonia-11-8B44AC" />
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" />
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-FF5CA8" />
-  <img alt="v0.3" src="https://img.shields.io/badge/version-v0.3-FF5CA8" />
+  <img alt="v0.4" src="https://img.shields.io/badge/version-v0.4-FF5CA8" />
 </p>
 
 > **Independent community project.** Not affiliated with, endorsed by, sponsored by, or authorized by Rockstar Games or Take-Two Interactive. "Grand Theft Auto VI" and "GTA VI" are trademarks of their respective owners; references describe the project's folder workflow only and claim no endorsement, compatibility, or support.
 >
-> **v0.3 is experimental.** It provides generic package management, direct-link package fetching, read-only executable-name hints, a running-process and writability guard, a manifest-based mod maker, pre-deploy planning, and reversible file deployment to user-selected folders. RPF parsing/editing and game-file overrides are **not** included. GTA VI folder targets (Xbox build via external runner): loose files only; `.rpf`/`.rpf9` containers stay opaque payloads.
+> **v0.4 is experimental.** It adds `vmm://` install links, asset-free `.vmmpack` modlists, opt-in read-only checks of saved source links, selectable manifest variants, per-file conflict overrides, opt-in library deduplication, file-only script renaming, saved script sets and data-only opaque container handoff on top of v0.3's package management, link fetching, mod maker, pre-deploy planning and reversible deployment. [v0.4](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4) is the latest published build; [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3) remains available. RPF parsing/editing and game-file overrides are **not** included. GTA VI local folder targets: loose files only; `.rpf`/`.rpf9` containers stay opaque payloads.
 >
-> **No game content or bypasses.** This repository and its releases contain no mods, game files, game assets, or mod-download links. The app copies files as data; it does not execute package code, inspect proprietary containers, or bypass DRM/anti-cheat. You supply your own packages and are responsible for your rights to use them.
+> **No game content or bypasses.** This repository and its releases contain no mods, game files, game assets, or mod-download links. The app deploys mod files as data; it does not execute package code, inspect proprietary containers, or bypass DRM/anti-cheat. You supply your own packages and are responsible for your rights to use them.
 
 ---
 
 ## Download
 
-Grab one of the two standalone Windows x64 executables from the [v0.3 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3). No installer or archive is required — just run the EXE. The previous [v0.2 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2) remains available. The [`publish/` folder](publish/) holds local reference copies; the tagged release assets are authoritative.
+Grab one of the two standalone Windows x64 executables from the [v0.4 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4). No installer or archive is required — just run the EXE. The previous [v0.3 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3) remains available. The [`publish/` folder](publish/) holds local reference copies; the tagged release assets are authoritative.
 
 | File | Size | Requirements |
 | --- | --- | --- |
 | `ViModManager.exe` | ~46 MB | None — self-contained, includes the .NET 10 runtime. |
 | `ViModManager-light.exe` | ~26 MB | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) must already be installed. |
 
-The published v0.2 highlights and the v0.3 changes are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md). GitHub Releases are the authoritative download source; the committed `publish/` EXEs are local reference copies, not the authoritative assets. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
+The published v0.2 highlights, the v0.3 changes and the v0.4 additions are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md). GitHub Releases are the authoritative download source; the committed `publish/` EXEs are local reference copies, not the authoritative assets. v0.4 is the current published release. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
 
 > **Where to put it:** Run the EXE from any writable folder. Avoid `Program Files` or other protected locations. On first launch the app creates `data/`, `mods/`, and `backups/` beside the EXE, or under `VIMM_DATA_ROOT` (or `VMM_DATA_ROOT`) if that variable is set. Only one instance can use a given data root at a time; a second launch is refused until the first is closed.
 
@@ -76,15 +76,25 @@ Try the workflow safely with [`examples/example-package-demo.zip`](examples/exam
 - **Typed configuration editor** — generates `bool`, `int`, `float`, `choice`, and `text` controls from `vmm-manifest.json`, plus custom key/value entries.
 - **Load order and conflict checks** — reorder enabled packages and inspect destination-path overlaps before deploying.
 - **Workspace profiles** — save and restore named snapshots of enabled packages and configuration values.
+- **`vmm://` install links** — an opt-in, per-user Windows handler opens `vmm://install?url=…` and pre-fills the same queued importer with the HTTPS link. Only validated HTTPS URLs are accepted; no system-wide file associations are changed.
+- **Shareable `.vmmpack` modlists** — export a profile's name, enabled state, load order, variables, chosen variants, per-file winners and saved source links as a small metadata-only file. Import matches packages already in your library, warns about hash mismatches, and can open links for missing packages. No mod binaries, game assets, keys or scripts are bundled.
+- **Opt-in link checks** — after enabling the setting, **Check for updates** re-queries saved public source pages and download headers one at a time. Changed ETag, last-modified or size values are reported as *possible* updates; the app never downloads a package body, logs in, solves CAPTCHAs or bypasses paywalls.
+- **Conditional installs** — packages can declare optional `file_groups` (texture size, lighting preset, compatibility patch). Pick variants in the Library; choices are validated against the manifest and saved with the mod.
+- **Read-only FOMOD preview** — a plain-XML `fomod/ModuleConfig.xml` is shown as installer options for reference only. VI Mod Manager does not run FOMOD scripts or resolve FOMOD install logic.
+- **Per-file conflict control** — the Load Order page lists every contested path with all claimants and the current winner. Pin one package per file or return to automatic load-order resolution; deployment follows the pin.
+- **Live manifest lint** — the Mod Maker warns about missing names, invalid typed-setting bounds, unreadable dependencies and path collisions before a package is built.
+- **Opt-in library deduplication** — after re-hashing both copies, an explicit pass can make byte-identical package archives share one physical file with Windows hard links. Nothing is linked until you enable the setting and run the pass; changed archives are skipped.
+- **File-only script management** — the Target folder page lists user-supplied `.asi` files and renames them between `.asi` and `.asi.disabled`. You can save and reapply named script sets; only file names are recorded, never script bytes. No loader is installed, no code is injected, no anti-cheat is bypassed, and no online-mode compatibility is claimed. Keep scripts disabled while playing online.
+- **Data-only opaque adapters** — the Target page lists `.rpf`/`.rpf9` files and extra types registered by `*.vmmadapter.json` descriptors in `data/adapters`. Copy a path or export a metadata-only JSON inventory for an external tool you choose; descriptors are bounded JSON with a fixed field set, run no commands, and never open, decrypt or rebuild a container.
 - **Full redesign with a settings hub** — grouped navigation, a command palette (**Ctrl+K**) for jumping to any page, package or action, instant page transitions, and a tabbed preferences surface covering appearance, behaviour, imports & downloads, and storage.
 - **Deep customization** — 7 curated themes with a pink default, two accent colours per theme driving every gradient and glow, an optional flat-accent mode, a circular palette-token colour selector, corner styles (`Sharp`, `Balanced`, `Rounded`, `Soft`), comfortable or compact spacing density, and a live text-size control.
 - **Path safety** — rejects empty, absolute, drive-prefixed, `..`-traversal, reserved, and duplicate destinations, and skips symlinks and junctions.
 - **Uncapped payloads** — large archives and assets stream to disk with no compressed-size, expanded-size, per-entry, entry-count, or ratio caps. Manifest text has a generous inspection bound so a malformed archive cannot exhaust memory.
 - **Crash-aware operations** — a local journal resolves interrupted deploys on the next launch; a corrupt journal blocks destructive work until acknowledged, and external edits are never overwritten.
 - **No package execution** — payload files are copied as opaque bytes; manifests are read as plain JSON.
-- **Local by default** — no runtime telemetry, no auto-updater, and no account requirement. The only network request is a download you explicitly start from **Add mods → From a download link**; nothing is uploaded. A local audit log is written under `data/logs`; build-time tooling is described in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- **Local by default** — no runtime telemetry, no auto-updater, and no account requirement. Network activity is limited to downloads you explicitly start from **Add mods → From a download link** and, only after you opt in, read-only checks of public source pages and download headers for links saved with imported packages; nothing is uploaded. A local audit log is written under `data/logs`; build-time tooling is described in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **Testable core seam** — library, deployment, configuration, and profile services sit behind a small ViewModel boundary, so core behavior can be tested without the UI.
-- **Target intelligence without game control** — target folders stay format-neutral, with read-only executable-name hints, an in-use/read-only guard before deploy, and no proprietary container inspection. Current workflow: GTA VI Xbox folder via external runner, loose files only.
+- **Target intelligence without game control** — target folders stay format-neutral, with read-only executable-name hints, an in-use/read-only guard before deploy, and no proprietary container inspection. Current workflow: a GTA VI folder via external runner, loose files only.
 - **`.oiv` loose-file translation** — a root `assembly.xml` is read as inert data; plain loose `<add>` entries are imported and archive/text/script commands are refused with counted reasons. Nothing is executed.
 - **Configurable imports** — opt-in SHA-256 re-verification on import, staging new packages as disabled, an Auto or manual download ceiling, recent-link reuse, and clear guidance when a package ships as `.7z`, `.rar` or `.oiv`.
 
@@ -94,7 +104,7 @@ Try the workflow safely with [`examples/example-package-demo.zip`](examples/exam
 
 | Control | Behavior |
 | --- | --- |
-| **Target scope** | Files are written only into the target folder you select, resolved through a generic folder adapter and blocked if the folder is read-only or a process is running from it. The app's own settings, library, and backups live in a separate data root. |
+| **Target scope** | Files are written only into the target folder you select, resolved through a local folder adapter and blocked if the folder is read-only or a process is running from it. The app's own settings, library, and backups live in a separate data root. |
 | **Path validation** | Every relative path is normalized and must resolve inside the target folder. Absolute paths, drive prefixes, `.`/`..` segments, Windows-reserved names, and symlinks or junctions in existing path components are rejected. Duplicate destinations, including a collision with the generated config file, are rejected case-insensitively. |
 | **Archive structure** | ZIPs are checked for structural ambiguity, such as duplicate entry names. Payload bytes stream to disk with no size, entry-count, or compression-ratio caps; only manifest text is bounded during inspection. |
 | **Backups** | Before replacing an existing file, the original is copied once into a content-addressed `backups/blobs/<prefix>/<sha256>` store, so identical originals are not duplicated. Unload preflights every file and refuses to clear deployment state if a required backup is missing or damaged. |
@@ -161,7 +171,7 @@ CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` 
 | [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md) | `vmm-manifest.json` specification, value types, and path safety |
 | [docs/FORMATS.md](docs/FORMATS.md) | Which formats are read, which are opaque payloads, and why RPF9 needs more than a parser |
 | [BUILDING.md](BUILDING.md) | Building from source, running tests, and publishing the two release EXEs |
-| [RELEASE_NOTES.md](RELEASE_NOTES.md) | What is included in `v0.3 · experimental` |
+| [RELEASE_NOTES.md](RELEASE_NOTES.md) | Release history, including `v0.4 · experimental` |
 | [DISCLAIMER.md](DISCLAIMER.md) | Independence notice, scope boundaries, user responsibility, and notice-and-takedown |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | Open-source libraries and license references included in builds |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines, IP hygiene, and licensing of contributions |
@@ -185,9 +195,9 @@ This section is a summary, not legal advice.
 
 ## Related projects & credits
 
-VI Mod Manager is an independent package workbench and bundles no third-party tool code. Format research in the wider community informed the scope decisions documented in this repository:
+VI Mod Manager is an independent GTA VI mod manager and bundles no third-party tool code. Format research in the wider community informed the scope decisions documented in this repository:
 
-- **[PercyStar](https://github.com/rpatty-dev/PercyStar)** by rpatty-dev — an independent, clean-room Rust explorer for `9FPR` (RPF9) archives and their payloads. It is **not bundled, not linked, and not called** by this application; it is credited here as an upstream reference for public format documentation.
+- **PercyStar** by rpatty-dev — an independent, clean-room Rust explorer for `9FPR` (RPF9) archives and their payloads. It is **not bundled, linked, or called** by this application; it is credited here only as an upstream reference for public format documentation.
 - **[Avalonia UI](https://github.com/AvaloniaUI/Avalonia)** — the MIT-licensed UI framework this app is built on.
 
 See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the dependency list and licence references.

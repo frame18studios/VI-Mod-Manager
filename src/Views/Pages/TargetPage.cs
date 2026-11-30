@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Platform.Storage;
 using ViModManager.Core;
 
 namespace ViModManager.Views;
@@ -13,6 +16,11 @@ public partial class MainWindow
 {
     private TextBlock _backupsInfo = null!;
     private TextBlock _installHints = null!;
+    private StackPanel _scriptPanel = null!;
+    private TextBlock _scriptInfo = null!;
+    private ComboBox _scriptSetCombo = null!;
+    private StackPanel _opaquePanel = null!;
+    private TextBlock _opaqueInfo = null!;
     private string? _guardPath;
     private TargetGuardResult _guardResult = new(false, "", Array.Empty<string>());
 
@@ -57,10 +65,60 @@ public partial class MainWindow
         body.Children.Add(hintRow);
         body.Children.Add(Ui.Muted(
             "Install hints are name observations only, not a compatibility claim. "
-            + "GTA VI folder targets (Xbox build via external runner): loose files only; "
+            + "GTA VI local folder targets: loose files only; "
             + ".rpf/.rpf9 containers stay opaque payloads. Not affiliated with Rockstar Games or Take-Two Interactive.",
             false, 10.5));
         root.Children.Add(card);
+
+        var (scriptCard, scriptBody) = SectionCard("Script files (file-only)");
+        scriptBody.Children.Add(Ui.Muted(
+            "Lists user-supplied `.asi` files in the chosen folder. Disable/enable only renames the file to `.asi.disabled` and back. "
+            + "No loader is installed, no code is injected, and no online-mode compatibility is claimed. Keep scripts disabled while playing online.",
+            true, 11.5));
+        _scriptInfo = Ui.Muted("Choose a target folder to scan.", true, 11.5);
+        scriptBody.Children.Add(_scriptInfo);
+        _scriptPanel = Ui.VStack(6);
+        scriptBody.Children.Add(_scriptPanel);
+        scriptBody.Children.Add(Ui.Btn("Rescan scripts", RefreshScripts, "ghost chip"));
+        scriptBody.Children.Add(Ui.Rule(8, 2));
+        scriptBody.Children.Add(Ui.Text("Saved script sets", null, true, 12.5));
+        _scriptSetCombo = new ComboBox
+        {
+            PlaceholderText = "No script sets saved yet",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        scriptBody.Children.Add(_scriptSetCombo);
+        var scriptSetRow = new WrapPanel();
+        scriptSetRow.Children.Add(Spaced(Ui.BusyBtn("Save current…", SaveScriptSetAsync, "ghost chip",
+            "Save the current .asi file names only")));
+        scriptSetRow.Children.Add(Spaced(Ui.BusyBtn("Apply set", ApplyScriptSetAsync, "soft chip",
+            "Rename files only; no loader is installed")));
+        scriptSetRow.Children.Add(Spaced(Ui.BusyBtn("Delete set", DeleteScriptSetAsync, "ghost chip")));
+        scriptBody.Children.Add(scriptSetRow);
+        scriptBody.Children.Add(Ui.Muted(
+            "Applying a set renames only recorded .asi files that still exist; other scripts are untouched. "
+            + "Nothing launches automatically. Keep scripts disabled while playing online.",
+            true, 10.5));
+        root.Children.Add(scriptCard);
+
+        var (opaqueCard, opaqueBody) = SectionCard("Opaque containers (handoff only)");
+        opaqueBody.Children.Add(Ui.Muted(
+            "Lists `.rpf`/`.rpf9` and locally registered opaque file types in the chosen folder. "
+            + "The manager never opens, decrypts or rebuilds them, launches no tool, and claims no compatibility. "
+            + "Use an external explorer of your choice with files you are authorized to inspect.",
+            true, 11.5));
+        _opaqueInfo = Ui.Muted("Choose a target folder to scan.", true, 11.5);
+        opaqueBody.Children.Add(_opaqueInfo);
+        _opaquePanel = Ui.VStack(6);
+        opaqueBody.Children.Add(_opaquePanel);
+        var opaqueRow = new WrapPanel();
+        opaqueRow.Children.Add(Spaced(Ui.Btn("Rescan containers", RefreshOpaqueContainers, "ghost chip")));
+        opaqueRow.Children.Add(Spaced(Ui.BusyBtn("Export list…", ExportOpaqueInventoryAsync, "soft chip")));
+        opaqueRow.Children.Add(Spaced(Ui.Btn("Adapters folder",
+            () => OpenFolderInExplorer(_viewModel.OpaqueAdaptersDirectory), "ghost chip",
+            "Open the folder for data-only extension descriptors")));
+        opaqueBody.Children.Add(opaqueRow);
+        root.Children.Add(opaqueCard);
 
         var lower = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
 
@@ -177,6 +235,9 @@ public partial class MainWindow
         }
 
         RefreshBackups();
+        RefreshScripts();
+        RefreshScriptSets();
+        RefreshOpaqueContainers();
     }
 
     /// <summary>Read-only executable-name check inside the folder the user already selected.</summary>
@@ -198,6 +259,251 @@ public partial class MainWindow
         _installHints.Text = hints.Count == 0
             ? "No known executable names found in this folder."
             : string.Join("\n", hints.Select(hint => $"{hint.Name} · {hint.Edition} · {hint.Path}"));
+    }
+
+    private void RefreshScripts()
+    {
+        if (_scriptPanel is null || _scriptInfo is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_scriptPanel);
+        string path = _services.Settings.Current.TargetPath.Trim();
+        ScriptScanResult result = _viewModel.ScanScripts(path);
+        _scriptInfo.Text = result.Message;
+        if (!Directory.Exists(path))
+        {
+            return;
+        }
+
+        foreach (ScriptFileEntry script in result.Files.Take(40))
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            row.Children.Add(Ui.Mono($"{script.RelativePath} · {FormatBytes(script.Bytes)}", true));
+            string relative = script.RelativePath;
+            bool enable = !script.Enabled;
+            var toggle = Ui.Btn(
+                enable ? "Enable" : "Disable",
+                () =>
+                {
+                    _viewModel.SetScriptEnabled(path, relative, enable);
+                    RefreshScripts();
+                },
+                enable ? "ghost chip" : "soft chip",
+                enable ? "Rename .asi.disabled back to .asi" : "Rename .asi to .asi.disabled");
+            toggle.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(toggle, 1);
+            row.Children.Add(toggle);
+            _scriptPanel.Children.Add(row);
+        }
+
+        if (result.Files.Count > 40)
+        {
+            _scriptPanel.Children.Add(Ui.Muted($"+{result.Files.Count - 40} more script file(s).", true, 11));
+        }
+    }
+
+    private void RefreshScriptSets()
+    {
+        if (_scriptSetCombo is null)
+        {
+            return;
+        }
+
+        string? selected = (_scriptSetCombo.SelectedItem as ScriptSet)?.Name;
+        IReadOnlyList<ScriptSet> sets = _viewModel.ScriptSets();
+        _scriptSetCombo.Items.Clear();
+        foreach (ScriptSet set in sets)
+        {
+            _scriptSetCombo.Items.Add(set);
+        }
+
+        if (selected is not null)
+        {
+            _scriptSetCombo.SelectedItem = sets.FirstOrDefault(set =>
+                string.Equals(set.Name, selected, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private async Task SaveScriptSetAsync()
+    {
+        string path = _services.Settings.Current.TargetPath.Trim();
+        if (!Directory.Exists(path))
+        {
+            await Dialogs.Info(this, "Script sets", "Choose an existing target folder first.");
+            return;
+        }
+
+        string? name = await Dialogs.Prompt(this, "Save script set",
+            "Name for the current .asi enabled/disabled state:", "");
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        try
+        {
+            ScriptSet set = _viewModel.SaveScriptSet(name, path);
+            RefreshScriptSets();
+            await Dialogs.Info(this, "Script sets",
+                $"Saved “{set.Name}” with {set.Files.Count} script file state(s).\nNo script bytes were copied.");
+        }
+        catch (PackageException exception)
+        {
+            await Dialogs.Info(this, "Script sets", exception.Message);
+        }
+    }
+
+    private async Task ApplyScriptSetAsync()
+    {
+        if (_scriptSetCombo?.SelectedItem is not ScriptSet set)
+        {
+            await Dialogs.Info(this, "Script sets", "Choose a saved script set first.");
+            return;
+        }
+
+        string path = _services.Settings.Current.TargetPath.Trim();
+        if (!Directory.Exists(path))
+        {
+            await Dialogs.Info(this, "Script sets", "Choose an existing target folder first.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Apply script set",
+            $"Rename user-supplied .asi files in {path} to match “{set.Name}”?\n\n"
+            + "This only renames files between .asi and .asi.disabled. It does not install a loader, "
+            + "inject code, or check online-mode rules. Keep scripts disabled while playing online.",
+            "Apply");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            ScriptSetResult result = _viewModel.ApplyScriptSet(set, path);
+            RefreshScripts();
+            string details = result.Errors.Count == 0
+                ? ""
+                : "\n\n" + string.Join("\n", result.Errors.Take(8));
+            await Dialogs.Info(this, "Script sets", result.Message + details);
+        }
+        catch (PackageException exception)
+        {
+            await Dialogs.Info(this, "Script sets", exception.Message);
+        }
+    }
+
+    private async Task DeleteScriptSetAsync()
+    {
+        if (_scriptSetCombo?.SelectedItem is not ScriptSet set)
+        {
+            await Dialogs.Info(this, "Script sets", "Choose a saved script set first.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Delete script set",
+            $"Remove the saved script set “{set.Name}”? Files in the target folder are not changed.",
+            "Delete", true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _viewModel.DeleteScriptSet(set);
+        RefreshScriptSets();
+    }
+
+    private void RefreshOpaqueContainers()
+    {
+        if (_opaquePanel is null || _opaqueInfo is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_opaquePanel);
+        string path = _services.Settings.Current.TargetPath.Trim();
+        OpaqueContainerScan result = _viewModel.ScanOpaqueContainers(path);
+        _opaqueInfo.Text = result.Message;
+        if (result.Errors.Count > 0)
+        {
+            _opaqueInfo.Text += "\n" + string.Join("\n", result.Errors.Take(3));
+        }
+
+        foreach (OpaqueContainerEntry entry in result.Files.Take(40))
+        {
+            string full = Path.Combine(result.Path, entry.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            row.Children.Add(Ui.Mono(
+                $"{entry.RelativePath} · {FormatBytes(entry.Bytes)} · {entry.AdapterName}", true));
+
+            var copy = Ui.Btn("Copy", () =>
+            {
+                if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+                {
+                    _ = clipboard.SetTextAsync(full);
+                }
+            }, "ghost chip", "Copy the full path for an external tool");
+            copy.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(copy, 1);
+            row.Children.Add(copy);
+
+            var open = Ui.Btn("Open", () => RevealInExplorer(full), "ghost chip",
+                "Reveal this whole file in File Explorer");
+            open.Margin = new Thickness(6, 0, 0, 0);
+            Grid.SetColumn(open, 2);
+            row.Children.Add(open);
+
+            _opaquePanel.Children.Add(row);
+        }
+
+        if (result.Files.Count > 40)
+        {
+            _opaquePanel.Children.Add(Ui.Muted(
+                $"+{result.Files.Count - 40} more opaque container(s). Export the list for the full inventory.",
+                true, 11));
+        }
+    }
+
+    private async Task ExportOpaqueInventoryAsync()
+    {
+        string path = _services.Settings.Current.TargetPath.Trim();
+        OpaqueContainerScan scan = _viewModel.ScanOpaqueContainers(path);
+        if (scan.Path.Length == 0)
+        {
+            await Dialogs.Info(this, "Opaque containers", "Choose an existing target folder first.");
+            return;
+        }
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export opaque container inventory",
+            SuggestedFileName = "opaque-containers.json",
+            DefaultExtension = "json",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("JSON inventory") { Patterns = new[] { "*.json" } },
+            },
+        });
+
+        string? destination = file?.TryGetLocalPath();
+        if (destination is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string saved = _viewModel.ExportOpaqueManifest(destination, scan);
+            await Dialogs.Info(this, "Opaque containers",
+                $"Saved {scan.Files.Count} entry/entries to\n{saved}\n\nThis file contains paths and sizes only.");
+        }
+        catch (Exception exception) when (exception is PackageException or IOException
+            or UnauthorizedAccessException)
+        {
+            await Dialogs.Info(this, "Opaque containers", exception.Message);
+        }
     }
 
     /// <summary>Real backup inventory: what would be restored if packages were unloaded right now.</summary>

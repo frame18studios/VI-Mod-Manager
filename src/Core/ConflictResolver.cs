@@ -32,29 +32,38 @@ public static class ConflictResolver
         return (first, second);
     }
 
-    public static string WinnerName(Conflict conflict, IReadOnlyList<ModRecord> mods)
+    /// <summary>Returns the assigned winner first, then falls back to load order.</summary>
+    public static ModRecord? Winner(Conflict conflict, IReadOnlyList<ModRecord> mods)
     {
         var (first, second) = Resolve(conflict, mods);
-        if (first is null && second is null)
+        if (!string.IsNullOrWhiteSpace(conflict.WinnerId))
         {
-            return conflict.Second;
+            ModRecord? assigned = mods.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, conflict.WinnerId, StringComparison.Ordinal));
+            if (assigned is not null && (assigned == first || assigned == second))
+            {
+                return assigned;
+            }
         }
 
         if (first is null)
         {
-            return second!.Name;
+            return second;
         }
 
         if (second is null)
         {
-            return first.Name;
+            return first;
         }
 
         bool firstWins = first.Priority > second.Priority
             || (first.Priority == second.Priority
                 && string.Compare(first.Name, second.Name, StringComparison.OrdinalIgnoreCase) >= 0);
-        return firstWins ? first.Name : second.Name;
+        return firstWins ? first : second;
     }
+
+    public static string WinnerName(Conflict conflict, IReadOnlyList<ModRecord> mods) =>
+        Winner(conflict, mods)?.Name ?? conflict.Second;
 
     public static string LoserName(Conflict conflict, IReadOnlyList<ModRecord> mods)
     {

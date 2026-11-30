@@ -112,7 +112,17 @@ public static class Archives
                     continue;
                 }
 
-                string target = Path.Combine(destination, safe.Replace('/', Path.DirectorySeparatorChar));
+                string target;
+                try
+                {
+                    target = Paths.ResolveWithin(destination, safe);
+                }
+                catch (PackageException)
+                {
+                    // An entry that would escape the folder is skipped, not extracted.
+                    continue;
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
                 using Stream input = entry.OpenEntryStream();

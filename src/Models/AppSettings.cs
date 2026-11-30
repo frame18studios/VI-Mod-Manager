@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace ViModManager.Models;
@@ -41,12 +42,23 @@ public sealed class AppSettings
     public int MaxDownloadMb { get; set; } = 65536;
     public bool OpenAfterFetch { get; set; } = true;
     public List<string> RecentLinks { get; set; } = new();
+    /// <summary>Opt-in per-user Windows registration of vmm://install links.</summary>
+    public bool RegisterUriProtocol { get; set; }
+    /// <summary>Opt-in read-only checks of source URLs saved with imported packages.</summary>
+    public bool EnableUpdateChecks { get; set; }
+    /// <summary>Permits an explicit pass that hard-links byte-identical packages in the library.</summary>
+    public bool UsePackageHardLinks { get; set; }
 
     /// <summary>Clamps values loaded from older or hand-edited settings documents.</summary>
     public void Normalize()
     {
         MaxDownloadMb = System.Math.Clamp(MaxDownloadMb, MinDownloadMb, MaxDownloadMbLimit);
         RecentLinks ??= new List<string>();
+        if (!OperatingSystem.IsWindows())
+        {
+            RegisterUriProtocol = false;
+            UsePackageHardLinks = false;
+        }
     }
 
     public void ResetColors()
@@ -81,5 +93,8 @@ public sealed class AppSettings
         MaxDownloadMb = 65536;
         OpenAfterFetch = true;
         RecentLinks = new List<string>();
+        RegisterUriProtocol = false;
+        EnableUpdateChecks = false;
+        UsePackageHardLinks = false;
     }
 }

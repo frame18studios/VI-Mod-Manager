@@ -31,7 +31,7 @@ public partial class MainWindow
                         "*.7z", "*.rar",
                     },
                 },
-                new FilePickerFileType("OpenIV packages")
+                new FilePickerFileType("OIV installer packages (.oiv)")
                 {
                     Patterns = new[] { "*.oiv" },
                 },
@@ -111,7 +111,7 @@ public partial class MainWindow
                     }
                     else if (!translation.HasLooseFiles)
                     {
-                        errors.Add($"{display}: the OpenIV package has no loose files to import.");
+                        errors.Add($"{display}: the .oiv package has no loose files to import.");
                         continue;
                     }
                 }
@@ -578,7 +578,8 @@ public partial class MainWindow
             {
                 string winner = ConflictResolver.WinnerName(conflict, _viewModel.Mods);
                 string loser = ConflictResolver.LoserName(conflict, _viewModel.Mods);
-                return $"{conflict.Destination}\n  {loser} → {winner}";
+                string reason = conflict.WinnerId.Length > 0 ? " (pinned)" : "";
+                return $"{conflict.Destination}\n  {loser} → {winner}{reason}";
             }));
         await Dialogs.Info(this, "Conflict scan", text);
     }

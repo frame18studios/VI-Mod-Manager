@@ -93,9 +93,10 @@ Packages created with the earlier `vi-mod.json` filename continue to import. New
 | `kind` (or `category`) | Optional | Asset category badge (`Texture`, `Model`, `Script`, `Audio`, `Archive`, `Config`, `Other`). Auto-detected if omitted. |
 | `settings` (or `variables`) | Optional | Array of typed configuration fields rendered in the UI. |
 | `requires` / `requirements` / `dependencies` | Optional | Strings or objects naming other packages and optional version constraints. Advisory only: they produce warnings in the Library and pre-deploy plan; the manager never installs, downloads or executes anything they name. |
-| `manager_version`, `game_version` | Optional | Advisory version declarations. Manager constraints are compared with the running build; game versions are shown as a note because this folder manager does not verify game versions or claim compatibility. |
+| `manager_version`, `game_version` | Optional | Advisory version declarations. Manager constraints are compared with the running build; game versions are shown as a note because this mod manager does not verify game versions or claim compatibility. |
 | `config.file` | Optional | Relative destination inside the target folder where typed JSON values are written on deployment. |
-| `files` | Optional | Array of `{ "source": "...", "destination": "..." }` copy mappings. |
+| `files` | Optional | Array of `{ "source": "...", "destination": "..." }` copy mappings that always deploy. |
+| `file_groups` | Optional | Array of named, selectable file-mapping groups for variants. Groups are alternatives; selected groups add mappings to the base `files` list. |
 
 ---
 
@@ -117,6 +118,28 @@ A requirement can be a string (`"Base Pack >= 1.2"`), a mapping (`{ "id": "Base 
 
 Warnings are produced when a required package is absent from the library, disabled, not deployed, or deployed with an incompatible version. Optional entries never warn about absence. `manager_version` is compared with the running build; `game_version` is only reported as a note, with no compatibility claim.
 
+### Conditional file groups
+
+A manifest can offer optional variants without shipping different archives. Each group needs a unique token `id`, optional `label`, `description` and `default` flag, plus a `files` array using the same source/destination shape as the base list:
+
+```json
+"file_groups": [
+  {
+    "id": "textures-2k",
+    "label": "2K textures",
+    "default": true,
+    "files": [ { "source": "variants/2k.png", "destination": "mods/example/textures/sky.png" } ]
+  },
+  {
+    "id": "textures-4k",
+    "label": "4K textures",
+    "files": [ { "source": "variants/4k.png", "destination": "mods/example/textures/sky.png" } ]
+  }
+]
+```
+
+The user chooses groups in the Library. Group ids are validated as safe tokens, group file counts are bounded, and the final base-plus-selection mapping is rechecked for duplicate destinations before deployment. Choices are stored on the package record and included in `.vmmpack` modlists. If a package also contains a standard `fomod/ModuleConfig.xml`, VI Mod Manager shows its steps and options as a **read-only preview**; it never runs FOMOD install logic or resolves FOMOD conditions.
+
 ---
 
 ## What Manifests Cannot Do
@@ -135,7 +158,7 @@ Every relative path (`files[].source`, `files[].destination`, `config.file`, and
 - Passes through an existing symbolic link or junction inside the target folder;
 - Duplicates another destination in the same package, including the generated `config.file` destination (compared case-insensitively, as Windows does).
 
-The selected target is resolved through a generic local-folder adapter. The manager can read known executable names inside that folder as hints, and it blocks deployment when a process is running from the folder or the folder is read-only. It never opens proprietary containers, identifies an official PC SKU, or claims compatibility; it only describes and writes into an ordinary directory.
+The selected target is resolved through a local folder adapter. The manager can read known executable names inside that folder as hints, and it blocks deployment when a process is running from the folder or the folder is read-only. It never opens proprietary containers, identifies an official PC SKU, or claims compatibility; it only describes and writes into the folder you select. Data-only adapter descriptors can add labels for whole-file inventory, but they cannot change this deployment boundary or execute code.
 
 ZIP archives are checked for structural ambiguity: duplicate entry names are rejected because they would make a destination plan ambiguous. There are no artificial compressed-size, expanded-size, per-entry, entry-count, or compression-ratio caps. Payload bytes stream directly to disk, so a 70 GB asset is handled the same way as a small file, subject only to available disk space and the filesystem. Manifest text is bounded during inspection so a malformed archive cannot exhaust memory; payload sizes are never capped. Manifests are read as UTF-8 JSON; a manifest that is not valid JSON is rejected without executing anything.
 

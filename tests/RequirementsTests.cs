@@ -88,7 +88,7 @@ public sealed class RequirementsTests : IDisposable
                 "Ghost Pack",
                 { "id": "Soft Pack", "optional": true }
               ],
-              "manager_version": ">= 0.4",
+              "manager_version": ">= 0.5",
               "game_version": "1.0"
             }
             """)!.AsObject();
@@ -114,7 +114,7 @@ public sealed class RequirementsTests : IDisposable
               "name": "Needs Things",
               "version": "1.0",
               "requires": ["Ghost Pack >= 2.0"],
-              "manager_version": ">= 0.4",
+              "manager_version": ">= 0.5",
               "files": [ { "source": "payload.bin", "destination": "payload.bin" } ]
             }
             """;

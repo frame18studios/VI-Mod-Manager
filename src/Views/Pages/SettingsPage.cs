@@ -48,6 +48,8 @@ public partial class MainWindow
     private Slider _downloadLimit = null!;
     private TextBlock _downloadLimitLabel = null!;
     private StackPanel _recentLinksPanel = null!;
+    private TextBlock _dedupeInfo = null!;
+    private TextBlock _adapterInfo = null!;
     private bool _suppressSettingEvents;
     private int _settingsTabIndex;
 
@@ -490,6 +492,45 @@ public partial class MainWindow
             SettingToggle(s => s.OpenAfterFetch, (s, v) => { s.OpenAfterFetch = v; _services.Settings.Save(); })));
         root.Children.Add(afterCard);
 
+        var (linkCard, linkBody) = SectionCard("Browser links and updates");
+        linkBody.Children.Add(ToggleRow("Register vmm:// links",
+            "Opt-in per-user Windows handler for vmm://install?url=… links. No changes to system-wide file associations.",
+            SettingToggle(s => s.RegisterUriProtocol, (s, v) =>
+            {
+                s.RegisterUriProtocol = v;
+                try
+                {
+                    if (v)
+                    {
+                        UriProtocol.Register();
+                    }
+                    else
+                    {
+                        UriProtocol.Unregister();
+                    }
+                }
+                catch (Exception exception)
+                {
+                    s.RegisterUriProtocol = !v;
+                    RefreshSettings();
+                    _ = Dialogs.Info(this, "Browser link registration", exception.Message);
+                }
+
+                _services.Settings.Save();
+            })));
+        linkBody.Children.Add(ToggleRow("Allow source link checks",
+            "Opt in before the app can re-query URLs saved with imported packages.",
+            SettingToggle(s => s.EnableUpdateChecks, (s, v) =>
+            {
+                s.EnableUpdateChecks = v;
+                _services.Settings.Save();
+            })));
+        linkBody.Children.Add(Ui.Muted(
+            "Checks read public HTTPS response headers only. No downloads, logins, CAPTCHA solving or paywall bypassing; "
+            + "a changed header flags a possible update, never a confirmed version.", true, 11));
+        linkBody.Children.Add(Ui.BusyBtn("Check for updates", CheckUpdatesAsync, "soft chip"));
+        root.Children.Add(linkCard);
+
         var (recentCard, recentBody) = SectionCard("Recent links");
         _recentLinksPanel = Ui.VStack(6);
         recentBody.Children.Add(_recentLinksPanel);
@@ -589,6 +630,37 @@ public partial class MainWindow
         storageBody.Children.Add(settingsRow);
         root.Children.Add(storageCard);
 
+        var (dedupeCard, dedupeBody) = SectionCard("Library deduplication");
+        dedupeBody.Children.Add(ToggleRow("Allow hard-link dedupe",
+            "An explicit pass can make byte-identical archives share one physical file in the private library.",
+            SettingToggle(s => s.UsePackageHardLinks, (s, value) =>
+            {
+                s.UsePackageHardLinks = value;
+                _services.Settings.Save();
+                RefreshDuplicateSummary();
+            })));
+        _dedupeInfo = Ui.Muted("Analyzing…", true, 11.5);
+        dedupeBody.Children.Add(_dedupeInfo);
+        var dedupeRow = new WrapPanel();
+        dedupeRow.Children.Add(Spaced(Ui.Btn("Analyze duplicates", RefreshDuplicateSummary, "ghost chip")));
+        dedupeRow.Children.Add(Spaced(Ui.BusyBtn("Reclaim space", ReclaimPackageSpaceAsync, "primary chip")));
+        dedupeBody.Children.Add(dedupeRow);
+        dedupeBody.Children.Add(Ui.Muted(
+            "Only verified copies are linked; a changed archive is skipped. Editing one linked archive also edits its twins, so treat imported packages as immutable.",
+            true, 10.5));
+        root.Children.Add(dedupeCard);
+
+        var (adapterCard, adapterBody) = SectionCard("Opaque adapters");
+        _adapterInfo = Ui.Muted("Loading…", true, 11.5);
+        adapterBody.Children.Add(_adapterInfo);
+        adapterBody.Children.Add(Ui.Muted(
+            "Drop data-only `*.vmmadapter.json` files here to label extra whole-file types. Descriptors cannot "
+            + "run commands or launch tools; RPF/RPF9 rules are built in and stay opaque.",
+            true, 11));
+        adapterBody.Children.Add(Ui.Btn("Open adapters folder",
+            () => OpenFolderInExplorer(_viewModel.OpaqueAdaptersDirectory), "ghost chip"));
+        root.Children.Add(adapterCard);
+
         var (logCard, logBody) = SectionCard("Logs");
         logBody.Children.Add(Ui.Kicker(AppInfo.DisplayVersion + " · " + AppInfo.Channel));
         logBody.Children.Add(Ui.Muted(AppInfo.SigningStatus, true, 11.5));
@@ -619,7 +691,78 @@ public partial class MainWindow
         resetBody.Children.Add(resetRow);
         root.Children.Add(resetCard);
 
+        RefreshDuplicateSummary();
+        RefreshAdapterSummary();
         return root;
+    }
+
+    private void RefreshAdapterSummary()
+    {
+        if (_adapterInfo is null)
+        {
+            return;
+        }
+
+        var catalog = _viewModel.LoadOpaqueAdapters();
+        _adapterInfo.Text = $"{catalog.Adapters.Count} adapter rule(s) loaded"
+            + (catalog.Errors.Count == 0 ? "." : $" · {catalog.Errors.Count} descriptor(s) skipped.");
+        foreach (OpaqueAdapter adapter in catalog.Adapters.Take(6))
+        {
+            _adapterInfo.Text += $"\n  {adapter.DisplayName}: {string.Join(", ", adapter.Extensions)}";
+        }
+    }
+
+    private void RefreshDuplicateSummary()
+    {
+        if (_dedupeInfo is null)
+        {
+            return;
+        }
+
+        if (!_services.Settings.Current.UsePackageHardLinks)
+        {
+            _dedupeInfo.Text = "Turn on hard-link dedupe to analyze and reclaim library space.";
+            return;
+        }
+
+        if (!LibraryCompactor.PlatformSupported)
+        {
+            _dedupeInfo.Text = "Hard-link dedupe is available on Windows only.";
+            return;
+        }
+
+        var groups = _viewModel.AnalyzePackageDuplicates();
+        if (groups.Count == 0)
+        {
+            _dedupeInfo.Text = "No byte-identical package archives found.";
+            return;
+        }
+
+        long reclaimable = groups.Sum(group => group.ReclaimableBytes);
+        _dedupeInfo.Text =
+            $"{groups.Count} duplicate group(s) · about {PackageFetcher.FormatBytes(reclaimable)} reclaimable\n"
+            + string.Join("\n", groups.Take(5).Select(group =>
+                $"  {string.Join(", ", group.PackageNames.Take(3))} · {PackageFetcher.FormatBytes(group.BytesEach)} each"));
+    }
+
+    private async Task ReclaimPackageSpaceAsync()
+    {
+        if (!_services.Settings.Current.UsePackageHardLinks)
+        {
+            await Dialogs.Info(this, "Library deduplication",
+                "Turn on hard-link dedupe in Settings first.");
+            return;
+        }
+
+        PackageCompactResult result = await Task.Run(() => _viewModel.CompactPackageDuplicates());
+        RefreshDuplicateSummary();
+        string body = $"Linked {result.Linked} package(s) and reclaimed about {PackageFetcher.FormatBytes(result.ReclaimedBytes)}.";
+        if (result.Errors.Count > 0)
+        {
+            body += "\n\nSkipped:\n" + string.Join("\n", result.Errors.Take(8).Select(error => "  " + error));
+        }
+
+        await Dialogs.Info(this, "Library deduplication", body);
     }
 
     // ================================================================== about
@@ -644,7 +787,6 @@ public partial class MainWindow
         creditBody.Children.Add(CreditRow("Avalonia UI", "MIT", "UI framework"));
         creditBody.Children.Add(CreditRow(".NET", "MIT", "Runtime"));
         creditBody.Children.Add(CreditRow("SharpCompress", "MIT", "7z and RAR extraction"));
-        creditBody.Children.Add(CreditRow("PercyStar", "External", "Rust RPF9 explorer by rpatty-dev"));
         root.Children.Add(creditCard);
 
         return root;

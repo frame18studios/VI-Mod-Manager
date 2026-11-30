@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -31,7 +33,7 @@ public partial class MainWindow : Window
         ("Library", "Packages", Icons.Library, WorkspaceGroup),
         ("Load order", "Deploy priority", Icons.Order, WorkspaceGroup),
         ("Profiles", "Saved setups", Icons.Profiles, SetupGroup),
-        ("Target folder", "Deployment folder", Icons.Target, SetupGroup),
+        ("Target folder", "Mod deployment folder", Icons.Target, SetupGroup),
         ("History", "Activity log", Icons.History, SystemGroup),
         ("Settings", "Preferences", Icons.Settings, SystemGroup),
         ("Assets", "Files inside packages", Icons.Assets, WorkspaceGroup),
@@ -57,6 +59,10 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, Button> _cornerButtons = new();
     private readonly Dictionary<Control, double> _baseFontSizes = new();
     private readonly Dictionary<Control, double> _baseLineHeights = new();
+    private readonly Queue<string> _protocolLinks = new();
+    private FileSystemWatcher? _protocolWatcher;
+    private bool _protocolImportRunning;
+    private bool _windowReady;
 
     private ContentControl _pageHost = null!;
     private TextBlock _pageTitle = null!;
@@ -118,6 +124,7 @@ public partial class MainWindow : Window
         _viewModel = services.ViewModel;
         InitializeComponent();
         BuildUi();
+        SetupProtocolLinks();
         SetupDragDrop();
         SetupShortcuts();
         ApplyDensity();

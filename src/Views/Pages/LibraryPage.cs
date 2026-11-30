@@ -281,6 +281,11 @@ public partial class MainWindow
             _detailPanel.Children.Add(BuildVariablesCard(mod, values, target));
         }
 
+        if (_viewModel.GroupsFor(mod).Count > 0 || _viewModel.FomodFor(mod) is not null)
+        {
+            _detailPanel.Children.Add(BuildVariantsCard(mod));
+        }
+
         _detailPanel.Children.Add(BuildFilesCard(mod));
     }
 
@@ -308,7 +313,7 @@ public partial class MainWindow
 
         var actions = new WrapPanel();
         actions.Children.Add(Spaced(Ui.BusyBtn(mod.Installed ? "Sync values" : "Deploy", DeploySelectedAsync, "primary",
-            "Copy files and write values into the target folder.")));
+            "Deploy this mod and write its values into the target folder.")));
         actions.Children.Add(Spaced(Ui.Btn(mod.Enabled ? "Disable" : "Enable", () => ToggleSelected(mod), "ghost chip")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Rename", () => RenameAsync(mod), "ghost chip")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Verify hash", () => VerifySelectedAsync(mod), "ghost chip")));
@@ -411,6 +416,93 @@ public partial class MainWindow
         actions.Children.Add(Ui.BusyBtn("Reset defaults", () => ResetVariablesAsync(mod), "ghost"));
         actions.Children.Add(Ui.BusyBtn("Save values", () => SaveVariablesAsync(mod), "primary"));
         body.Children.Add(actions);
+
+        return card;
+    }
+
+    private Border BuildVariantsCard(ModRecord mod)
+    {
+        var (card, body) = SectionCard("Installer variants");
+        var groups = _viewModel.GroupsFor(mod);
+        var selected = mod.SelectedFileGroups.Count > 0
+            ? mod.SelectedFileGroups.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : groups.Where(group => group.DefaultSelected)
+                .Select(group => group.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (groups.Count > 0)
+        {
+            body.Children.Add(Ui.Muted(
+                "Choose optional file groups. Base files are always deployed; saved choices travel in .vmmpack modlists.",
+                true, 11));
+            foreach (var group in groups)
+            {
+                bool included = selected.Contains(group.Id);
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                var info = Ui.VStack(3);
+                info.Children.Add(Ui.Text(group.Label, null, true, 12.5, FontWeight.SemiBold));
+                if (group.Description.Length > 0)
+                {
+                    info.Children.Add(Ui.Muted(group.Description, true, 11));
+                }
+
+                info.Children.Add(Ui.Mono($"{group.Files.Count} file(s) · {group.Id}", true));
+                row.Children.Add(info);
+
+                var toggle = Ui.Btn(included ? "Included" : "Skipped", () =>
+                {
+                    if (included)
+                    {
+                        selected.Remove(group.Id);
+                    }
+                    else
+                    {
+                        selected.Add(group.Id);
+                    }
+
+                    _viewModel.SelectFileGroups(mod, selected.ToList());
+                    RefreshDetail();
+                }, included ? "soft chip" : "ghost chip");
+                Grid.SetColumn(toggle, 1);
+                row.Children.Add(toggle);
+                body.Children.Add(row);
+            }
+
+            if (mod.Installed)
+            {
+                body.Children.Add(Ui.Muted(
+                    "Already deployed: unload this package and deploy again to apply a changed variant.",
+                    true, 11));
+            }
+        }
+        else
+        {
+            body.Children.Add(Ui.Muted("This package has no selectable file groups.", true));
+        }
+
+        var fomod = _viewModel.FomodFor(mod);
+        if (fomod is not null)
+        {
+            body.Children.Add(Ui.Rule(8, 2));
+            var header = Ui.HStack(6);
+            header.Children.Add(Ui.Badge("FOMOD", "accent"));
+            header.Children.Add(Ui.Text(fomod.Name.Length > 0 ? fomod.Name : "Installer options", null, true, 12.5));
+            body.Children.Add(header);
+            body.Children.Add(Ui.Muted(
+                "Read-only preview — VI Mod Manager does not run FOMOD scripts or resolve its install logic.",
+                true, 11));
+
+            foreach (var step in fomod.Steps.Take(8))
+            {
+                body.Children.Add(Ui.Muted(step.Name.Length > 0 ? step.Name : "Step", true, 11.5));
+                foreach (var group in step.Groups.Take(10))
+                {
+                    var options = string.Join(" · ", group.Options.Select(option => option.Name).Take(8));
+                    body.Children.Add(Ui.Inset(
+                        Ui.Mono($"{group.Name}: {options}", true), new Thickness(10, 4)));
+                }
+            }
+        }
 
         return card;
     }

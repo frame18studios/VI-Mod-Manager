@@ -17,7 +17,21 @@ public interface ILibraryService
     ModRecord? Get(string? id);
     JsonObject? ManifestFor(ModRecord mod);
     IReadOnlyList<PackageFile> FilesFor(ModRecord mod);
-    Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path);
+    IReadOnlyList<FileGroup> GroupsFor(ModRecord mod);
+    FomodModule? FomodFor(ModRecord mod);
+    void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids);
+    IReadOnlyList<ConflictNode> ConflictTree();
+    void SetFileOverride(string destination, string winnerId);
+    void ClearFileOverride(string destination);
+    IReadOnlyList<PackageDuplicateGroup> AnalyzePackageDuplicates();
+    PackageCompactResult CompactPackageDuplicates();
+    ScriptScanResult ScanScripts(string? folder);
+    void SetScriptEnabled(string folder, string relativePath, bool enabled);
+    IReadOnlyList<ScriptSet> ListScriptSets();
+    ScriptSet SaveScriptSet(string name, string? folder);
+    ScriptSetResult ApplyScriptSet(ScriptSet set, string? folder);
+    void DeleteScriptSet(ScriptSet set);
+    Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path, PackageSource? source = null);
     void Toggle(ModRecord mod, bool enabled);
     void Rename(ModRecord mod, string name);
     bool Move(ModRecord mod, int delta);
@@ -41,6 +55,10 @@ public interface IDeploymentService
     Task<string> ApplyConfigAsync(ModRecord mod, string targetDir);
     Task<PackageVerification> VerifyAsync(ModRecord mod);
     TargetFolderInfo InspectTarget(string? folder);
+    string OpaqueAdaptersDir { get; }
+    OpaqueAdapterCatalog LoadOpaqueAdapters();
+    OpaqueContainerScan ScanOpaqueContainers(string? folder);
+    string ExportOpaqueManifest(string path, OpaqueContainerScan scan);
 }
 
 public interface IConfigurationService
@@ -56,6 +74,8 @@ public interface IProfileService
     IReadOnlyList<ModProfile> List();
     ModProfile Save(string name);
     int Apply(ModProfile profile, string? targetDir = null);
+    ModpackDocument BuildModpack(string name, ModProfile? profile);
+    ModpackApplyResult ApplyModpack(ModpackDocument document);
     void Rename(ModProfile profile, string name);
     void Delete(ModProfile profile);
 }
@@ -66,12 +86,17 @@ public interface IProfileService
 /// </summary>
 public sealed class WorkspaceServices
 {
-    public WorkspaceServices(ModManager manager, TargetAdapterRegistry? targets = null)
+    public WorkspaceServices(
+        ModManager manager,
+        TargetAdapterRegistry? targets = null,
+        string? opaqueAdaptersDir = null)
     {
         Manager = manager ?? throw new ArgumentNullException(nameof(manager));
         Targets = targets ?? new TargetAdapterRegistry();
+        string adaptersDir = opaqueAdaptersDir
+            ?? Path.Combine(Path.GetDirectoryName(manager.ModsDir) ?? AppContext.BaseDirectory, "adapters");
         Library = new LibraryService(manager);
-        Deployment = new DeploymentService(manager, Targets);
+        Deployment = new DeploymentService(manager, Targets, adaptersDir);
         Configuration = new ConfigurationService(manager);
         Profiles = new ProfileService(manager);
     }
@@ -94,7 +119,23 @@ internal sealed class LibraryService : ILibraryService
     public ModRecord? Get(string? id) => _manager.Get(id);
     public JsonObject? ManifestFor(ModRecord mod) => _manager.ManifestFor(mod);
     public IReadOnlyList<PackageFile> FilesFor(ModRecord mod) => _manager.FilesFor(mod);
-    public Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path) => _manager.ImportPackageAsync(path);
+    public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => _manager.GroupsFor(mod);
+    public FomodModule? FomodFor(ModRecord mod) => _manager.FomodFor(mod);
+    public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids) => _manager.SelectFileGroups(mod, ids);
+    public IReadOnlyList<ConflictNode> ConflictTree() => _manager.ConflictTree();
+    public void SetFileOverride(string destination, string winnerId) => _manager.SetFileOverride(destination, winnerId);
+    public void ClearFileOverride(string destination) => _manager.ClearFileOverride(destination);
+    public IReadOnlyList<PackageDuplicateGroup> AnalyzePackageDuplicates() => _manager.AnalyzePackageDuplicates();
+    public PackageCompactResult CompactPackageDuplicates() => _manager.CompactPackageDuplicates();
+    public ScriptScanResult ScanScripts(string? folder) => _manager.ScanScripts(folder);
+    public void SetScriptEnabled(string folder, string relativePath, bool enabled) =>
+        _manager.SetScriptEnabled(folder, relativePath, enabled);
+    public IReadOnlyList<ScriptSet> ListScriptSets() => _manager.ListScriptSets();
+    public ScriptSet SaveScriptSet(string name, string? folder) => _manager.SaveScriptSet(name, folder ?? "");
+    public ScriptSetResult ApplyScriptSet(ScriptSet set, string? folder) => _manager.ApplyScriptSet(set, folder ?? "");
+    public void DeleteScriptSet(ScriptSet set) => _manager.DeleteScriptSet(set);
+    public Task<(ModRecord Record, PackageContents Info)> ImportAsync(string path, PackageSource? source = null) =>
+        _manager.ImportPackageAsync(path, source);
     public void Toggle(ModRecord mod, bool enabled) => _manager.Toggle(mod, enabled);
     public void Rename(ModRecord mod, string name) => _manager.Rename(mod, name);
     public bool Move(ModRecord mod, int delta) => _manager.Move(mod, delta);
@@ -108,11 +149,13 @@ internal sealed class DeploymentService : IDeploymentService
 {
     private readonly ModManager _manager;
     private readonly TargetAdapterRegistry _targets;
+    private readonly string _opaqueAdaptersDir;
 
-    public DeploymentService(ModManager manager, TargetAdapterRegistry targets)
+    public DeploymentService(ModManager manager, TargetAdapterRegistry targets, string opaqueAdaptersDir)
     {
         _manager = manager;
         _targets = targets;
+        _opaqueAdaptersDir = opaqueAdaptersDir;
     }
 
     public string? RecoveryWarning => _manager.RecoveryWarning;
@@ -144,6 +187,12 @@ internal sealed class DeploymentService : IDeploymentService
     }
 
     public TargetFolderInfo InspectTarget(string? folder) => _targets.Resolve(folder).Inspect(folder);
+    public string OpaqueAdaptersDir => _opaqueAdaptersDir;
+    public OpaqueAdapterCatalog LoadOpaqueAdapters() => OpaqueContainers.LoadAdapters(_opaqueAdaptersDir);
+    public OpaqueContainerScan ScanOpaqueContainers(string? folder) =>
+        OpaqueContainers.Scan(folder, _opaqueAdaptersDir);
+    public string ExportOpaqueManifest(string path, OpaqueContainerScan scan) =>
+        OpaqueContainers.Export(path, scan);
 }
 
 internal sealed class ConfigurationService : IConfigurationService
@@ -165,6 +214,8 @@ internal sealed class ProfileService : IProfileService
     public IReadOnlyList<ModProfile> List() => _manager.ListProfiles();
     public ModProfile Save(string name) => _manager.SaveProfile(name);
     public int Apply(ModProfile profile, string? targetDir = null) => _manager.ApplyProfile(profile, targetDir);
+    public ModpackDocument BuildModpack(string name, ModProfile? profile) => _manager.BuildModpack(name, profile);
+    public ModpackApplyResult ApplyModpack(ModpackDocument document) => _manager.ApplyModpack(document);
     public void Rename(ModProfile profile, string name) => _manager.RenameProfile(profile, name);
     public void Delete(ModProfile profile) => _manager.DeleteProfile(profile);
 }

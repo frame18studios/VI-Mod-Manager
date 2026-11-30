@@ -104,7 +104,7 @@ public static class ManifestRequirements
                 string label = string.IsNullOrWhiteSpace(requirement.Constraint)
                     ? "unspecified"
                     : requirement.Constraint;
-                warnings.Add($"Declares game version {label}; this folder-based manager does not verify game versions.");
+                warnings.Add($"Declares game version {label}; this mod manager does not verify game versions.");
                 continue;
             }
 

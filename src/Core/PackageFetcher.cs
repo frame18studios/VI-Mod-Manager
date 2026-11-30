@@ -43,7 +43,12 @@ public sealed record FetchedPackage(
     string Sha256,
     PackageContents Contents,
     Uri FinalUri,
-    string? Note = null);
+    string? Note = null,
+    string? ETag = null,
+    string? LastModified = null);
+
+/// <summary>Read-only response headers used to spot a changed download without fetching its body.</summary>
+public sealed record LinkHeaders(Uri FinalUri, string? ETag, string? LastModified, long? Length);
 
 /// <summary>
 /// Resolves a pasted link to a downloadable package and fetches it. It never logs in, never runs
@@ -283,6 +288,78 @@ public static class PackageFetcher
                 : null;
 
             return new PageProbe(uri, download, ordered.Select(item => item.Url).ToList(), note);
+        }
+        finally
+        {
+            if (ownsClient)
+            {
+                http.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads only response headers, falling back to a header-only GET when a server refuses HEAD.
+    /// Redirects stay on HTTPS and the body is never read, so this cannot download a package.
+    /// </summary>
+    public static async Task<LinkHeaders> CheckHeadersAsync(
+        string? raw,
+        HttpClient? client = null,
+        CancellationToken cancellationToken = default)
+    {
+        Uri uri = ValidateUrl(raw);
+        bool ownsClient = client is null;
+        HttpClient http = client ?? NewClient();
+        bool useGet = false;
+        int redirects = 0;
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var request = new HttpRequestMessage(useGet ? HttpMethod.Get : HttpMethod.Head, uri);
+                using HttpResponseMessage response = await http
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (IsRedirect(response.StatusCode))
+                {
+                    if (++redirects > MaxRedirects)
+                    {
+                        throw new PackageException($"The link redirected more than {MaxRedirects} times.");
+                    }
+
+                    Uri? next = response.Headers.Location is null
+                        ? null
+                        : new Uri(uri, response.Headers.Location);
+                    if (next is null || !string.Equals(next.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new PackageException("The link redirected somewhere that cannot be checked.");
+                    }
+
+                    uri = next;
+                    continue;
+                }
+
+                if (!useGet && response.StatusCode is HttpStatusCode.MethodNotAllowed
+                    or HttpStatusCode.NotImplemented or HttpStatusCode.BadRequest)
+                {
+                    useGet = true;
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new PackageException(
+                        $"The link returned {(int)response.StatusCode} {response.ReasonPhrase}.");
+                }
+
+                return new LinkHeaders(
+                    uri,
+                    response.Headers.ETag?.Tag,
+                    response.Content.Headers.LastModified?.ToString("R", CultureInfo.InvariantCulture),
+                    response.Content.Headers.ContentLength);
+            }
         }
         finally
         {
@@ -588,7 +665,9 @@ public static class PackageFetcher
                     PackageContents zipContents = Packages.Inspect(part);
                     string path = MoveTo(part, named);
                     TryDelete(sidecar);
-                    return new FetchedPackage(path, Path.GetFileName(path), size, digest, zipContents, effective);
+                    return new FetchedPackage(
+                        path, Path.GetFileName(path), size, digest, zipContents, effective,
+                        ETag: etag, LastModified: lastModified);
                 }
 
                 if (kind is ArchiveKind.SevenZip or ArchiveKind.Rar)
@@ -608,7 +687,9 @@ public static class PackageFetcher
                         digest,
                         unpacked,
                         effective,
-                        $"{Archives.Label(kind)} unpacked");
+                        $"{Archives.Label(kind)} unpacked",
+                        etag,
+                        lastModified);
                 }
 
                 if (LooksLikeHtml(part, response.Content.Headers.ContentType?.MediaType))
@@ -630,7 +711,9 @@ public static class PackageFetcher
                     digest,
                     singleContents,
                     effective,
-                    "single file");
+                    "single file",
+                    etag,
+                    lastModified);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -879,10 +962,22 @@ public static class PackageFetcher
 
     private static void PersistState(string sidecar, DownloadState state)
     {
-        string temporary = sidecar + ".tmp";
+        string? directory = Path.GetDirectoryName(sidecar);
+        if (directory is null)
+        {
+            return;
+        }
+
+        string temporary = Path.Combine(
+            directory, $".{Path.GetFileName(sidecar)}-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(state));
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream))
+            {
+                writer.Write(JsonSerializer.Serialize(state));
+            }
+
             File.Move(temporary, sidecar, true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

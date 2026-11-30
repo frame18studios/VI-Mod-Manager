@@ -112,35 +112,53 @@ public partial class MainWindow
     private void RefreshConflicts()
     {
         Ui.Clear(_conflictPanel);
-        var conflicts = _viewModel.Conflicts();
-        if (conflicts.Count == 0)
+        var nodes = _viewModel.ConflictTree();
+        if (nodes.Count == 0)
         {
             _conflictPanel.Children.Add(Ui.Muted("No overlaps."));
             return;
         }
 
-        var mods = _viewModel.Mods;
-        foreach (var conflict in conflicts.Take(30))
+        foreach (var node in nodes.Take(25))
         {
-            var (first, second) = ConflictResolver.Resolve(conflict, mods);
-            string winnerName = ConflictResolver.WinnerName(conflict, mods);
-            string loserName = ConflictResolver.LoserName(conflict, mods);
-
             var row = Ui.HStack(10);
-            row.Children.Add(Ui.Badge("Overlap", "warn"));
-            row.Children.Add(Ui.Mono($"Winner: {winnerName} | {conflict.Destination} ({loserName} → {winnerName})", true));
+            row.Children.Add(Ui.Badge(node.IsOverridden ? "Pinned" : "Overlap",
+                node.IsOverridden ? "accent" : "warn"));
+            row.Children.Add(Ui.Mono($"{node.Destination}  →  {node.WinnerName}", true));
             _conflictPanel.Children.Add(row);
 
-            bool involvesUndeployed = (first is not null && !first.Installed) || (second is not null && !second.Installed);
-            if (involvesUndeployed)
+            var choices = new WrapPanel { Margin = new Thickness(22, 0, 0, 0) };
+            foreach (var claimant in node.Claimants)
             {
-                _conflictPanel.Children.Add(Ui.Muted("Winner applies when both are deployed.", true, 11.5));
+                bool winner = claimant.Id == node.WinnerId;
+                string destination = node.Destination;
+                string id = claimant.Id;
+                choices.Children.Add(Spaced(Ui.Btn(
+                    winner ? $"Winner: {claimant.Name}" : $"Use {claimant.Name}",
+                    () =>
+                    {
+                        _viewModel.SetFileOverride(destination, id);
+                        RefreshConflicts();
+                    },
+                    winner ? "soft chip" : "ghost chip")));
             }
+
+            if (node.IsOverridden)
+            {
+                string destination = node.Destination;
+                choices.Children.Add(Spaced(Ui.Btn("Automatic", () =>
+                {
+                    _viewModel.ClearFileOverride(destination);
+                    RefreshConflicts();
+                }, "ghost chip")));
+            }
+
+            _conflictPanel.Children.Add(choices);
         }
 
-        if (conflicts.Count > 30)
+        if (nodes.Count > 25)
         {
-            _conflictPanel.Children.Add(Ui.Muted($"+{conflicts.Count - 30} more overlaps.", true, 11));
+            _conflictPanel.Children.Add(Ui.Muted($"+{nodes.Count - 25} more overlaps.", true, 11));
         }
     }
 }

@@ -6,11 +6,11 @@ This document describes the intended scope of VI Mod Manager. It is a plain-lang
 
 ## 1. Independent, open-source GTA VI mod manager
 
-VI Mod Manager is an independent, open-source desktop mod manager intended for Grand Theft Auto VI folder workflows. The current build provides generic package management, opt-in direct-link package fetching, read-only executable-name hints, a pre-deploy process/writability guard, a manifest-based mod maker, and reversible file deployment to user-selected folders. RPF parsing or editing, game-file overrides, and mod discovery are not implemented.
+VI Mod Manager is an independent, open-source desktop mod manager intended for Grand Theft Auto VI folder workflows. The current build provides package-based mod management, opt-in direct-link package fetching, read-only executable-name hints, a pre-deploy process/writability guard, a manifest-based mod maker, and reversible file deployment to user-selected folders. RPF parsing or editing, game-file overrides, and mod discovery are not implemented.
 
 - It is **not affiliated with, connected to, endorsed by, sponsored by, authorized by, or associated with** Rockstar Games, Take-Two Interactive, any other game publisher, game developer, platform holder, mod site, or other company. It is not a Rockstar Games or Take-Two Interactive product.
 - It does not host, index, catalog, recommend, link to, or distribute third-party mods, game files, or game assets. The only bundled package is `examples/example-package-demo.zip`, an original text-and-JSON demo created for this project and covered by the repository's MIT License.
-- The current release makes no compatibility, support, or endorsement claim for Grand Theft Auto VI or any other specific product. The supported folder workflow is the local Xbox build launched by an external runner: loose files only. `.rpf`/`.rpf9` containers are opaque payloads; no TOC decryption or archive rebuilding. Any game-specific support remains unaffiliated with the rights holder.
+- The current release makes no compatibility, support, or endorsement claim for Grand Theft Auto VI or any other specific product. The folder workflow currently implemented is the local Xbox build launched by an external runner: loose files only. `.rpf`/`.rpf9` containers are opaque payloads; no TOC decryption or archive rebuilding. Any game-specific support remains unaffiliated with the rights holder.
 - References to "Grand Theft Auto VI", "GTA VI", "Grand Theft Auto", and "GTA" describe the project's intended focus. Those names and related marks belong to their respective owners. The project uses no third-party logos, art, or game assets and makes no claim to any third-party mark.
 - All third-party product names, trademarks, service marks, and logos belong to their respective owners. The project name and logo are used only to identify this open-source project and do not claim any third-party mark.
 - The word "mod" in the project name reflects the intended mod-management purpose. It does not imply affiliation with, endorsement by, or authorization from any modding community or rights holder.
@@ -54,7 +54,7 @@ Do not use VI Mod Manager to infringe rights, bypass technical protection measur
 
 ## 4. No endorsement or compatibility claims
 
-References to file formats, folders, game titles, or generic workflows are provided for interoperability and description only. Naming a third-party title to describe the local folder workflow is descriptive use; it does not grant permission to use associated trademarks, art, lore, or content, and it does not imply endorsement, partnership, sponsorship, compatibility, or authorization by any rights holder. The project does not authorize modding, reverse engineering, or any other activity that a target product's terms may prohibit.
+References to file formats, folders, game titles, or mod-management workflows are provided for interoperability and description only. Naming a third-party title to describe the local folder workflow is descriptive use; it does not grant permission to use associated trademarks, art, lore, or content, and it does not imply endorsement, partnership, sponsorship, compatibility, or authorization by any rights holder. The project does not authorize modding, reverse engineering, or any other activity that a target product's terms may prohibit.
 
 ## 5. Notice and takedown
 

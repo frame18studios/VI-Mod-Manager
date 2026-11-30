@@ -331,7 +331,7 @@ public partial class MainWindow
         if (ModClassifier.IsContainer(entry.Destination))
         {
             _assetDetailPanel.Children.Add(Ui.Muted(
-                "Container: VI Mod Manager does not list files inside archives. To inspect an RPF9 archive, use an external explorer such as PercyStar. This app treats the whole file as an opaque payload and can replace it.",
+                "Container: VI Mod Manager does not list files inside archives. The whole file is treated as an opaque payload and can be replaced.",
                 true, 11));
         }
 

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest published `v*` release receives fixes. v0.3 is the current latest release and is experimental; use it for supported builds.
+Only the latest published `v*` release receives fixes. v0.4 is the current latest published release and is experimental; use it for supported builds.
 
 ## Reporting a vulnerability
 
@@ -26,4 +26,4 @@ See [DISCLAIMER.md](DISCLAIMER.md) for the project's scope and responsible-use t
 
 ## Scope
 
-The shipped application makes no background network calls, executes no package payloads, and does not request administrator privileges. The only network request is an opt-in HTTPS package download started by the user from the Add mods dialog. Reports about path traversal, unsafe writes, backup integrity, or hash verification are especially welcome. Build-time tooling and its notices are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The shipped application makes no background network calls, executes no package payloads, and does not request administrator privileges. Network activity is limited to an opt-in HTTPS download started by the user from the Add mods dialog and, in v0.4, read-only HTTPS checks of saved public source pages and download headers that the user explicitly starts after enabling the setting. Protocol registration is per-user and opt-in; `.vmmpack` files contain metadata only and are size-bounded on import. Library hard-link deduplication is opt-in and re-hashes both copies before touching a file; script management only renames user-supplied `.asi` files inside the chosen target folder and installs no loader; saved script sets record names only, never file contents. Opaque adapters are data-only JSON descriptors with a fixed field set: they cannot run commands, load libraries, launch tools, or open proprietary containers, and exported inventories contain paths and sizes only. Reports about path traversal, unsafe writes, backup integrity, or hash verification are especially welcome. Build-time tooling and its notices are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
