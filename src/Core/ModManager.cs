@@ -1696,6 +1696,44 @@ public sealed class ModManager
         }
     }
 
+    /// <summary>
+    /// True when the config on disk still holds exactly the bytes this package wrote and its owned
+    /// values already match the current saved settings. Unrelated keys are left alone either way,
+    /// but an untouched file needs no rewrite, backup or journal entry.
+    /// </summary>
+    private static bool ConfigAlreadyCurrent(
+        ModRecord mod,
+        JsonObject manifest,
+        string destination,
+        string configRelative,
+        InstalledFile existing)
+    {
+        if (!string.Equals(existing.Destination, configRelative, StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(existing.InstalledHash)
+            || !File.Exists(destination))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!string.Equals(
+                    Hashing.Sha256File(destination),
+                    existing.InstalledHash,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var schema = ModConfig.ParseSchema(manifest["settings"] ?? manifest["variables"]);
+            return !ConfigMerge.Merge(ModConfig.BuildValues(schema, mod.Config), destination).Changed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PackageException)
+        {
+            return false;
+        }
+    }
+
     public string ApplyConfig(ModRecord mod, string targetDir)
     {
         using var operation = EnterOperation();
@@ -1709,14 +1747,24 @@ public sealed class ModManager
 
         JsonObject? manifest = ManifestFor(mod)
             ?? throw new InvalidOperationException("This package has no readable manifest.");
-        if (ModConfig.ConfigDestination(manifest) is null)
+        string? declaredConfig = ModConfig.ConfigDestination(manifest);
+        if (declaredConfig is null)
         {
             throw new InvalidOperationException("This package does not declare a config file in its manifest.");
         }
 
+        string safeRelative = Paths.SafeRelative(declaredConfig);
+        string configPath = Paths.ResolveWithin(root, safeRelative);
+        var existing = mod.InstalledFiles.FirstOrDefault(file => file.Kind == "config");
+        if (existing is not null && ConfigAlreadyCurrent(mod, manifest, configPath, safeRelative, existing))
+        {
+            // Nothing the package owns changed and the file was not edited outside the app. Skip the
+            // journal and snapshot churn instead of rewriting an identical config.
+            return existing.Destination;
+        }
+
         mod.InstallId ??= Guid.NewGuid().ToString("N");
         string backupRoot = Path.Combine(BackupsDir, mod.InstallId);
-        var existing = mod.InstalledFiles.FirstOrDefault(file => file.Kind == "config");
         var journal = new DeploymentJournal
         {
             Operation = DeploymentJournal.ConfigOperation,
@@ -2478,7 +2526,12 @@ public sealed class ModManager
         }
 
         var schema = ModConfig.ParseSchema(manifest["settings"] ?? manifest["variables"]);
-        var values = ModConfig.BuildValues(schema, mod.Config);
+        ConfigMergeResult merge = ConfigMerge.Merge(ModConfig.BuildValues(schema, mod.Config), destination);
+        foreach (string note in merge.Notes)
+        {
+            AppLog.Warn($"Config merge for '{mod.Name}' at {safeRelative}: {note}");
+        }
+
         var entry = new InstalledFile
         {
             Destination = safeRelative,
@@ -2502,7 +2555,7 @@ public sealed class ModManager
         try
         {
             destination = Paths.ResolveWithin(targetDir, safeRelative);
-            WriteNewText(temp, values.ToJsonString(ConfigJson) + Environment.NewLine);
+            WriteNewText(temp, merge.Values.ToJsonString(ConfigJson) + Environment.NewLine);
             destination = Paths.ResolveWithin(targetDir, safeRelative);
             File.Move(temp, destination, true);
             entry.InstalledHash = Hashing.Sha256File(destination);
