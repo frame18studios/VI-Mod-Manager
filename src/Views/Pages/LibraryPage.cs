@@ -298,11 +298,19 @@ public partial class MainWindow
             body.Children.Add(Ui.Muted(mod.Description, true, 12.5));
         }
 
+        bool fomodChoices = !mod.HasManifest && mod.AutoDeploy
+            && _viewModel.FomodFor(mod) is not null
+            && _viewModel.GroupsFor(mod).Count > 0;
         var badges = new WrapPanel();
         badges.Children.Add(Ui.Badge(mod.Installed ? "Deployed" : "In library", mod.Installed ? "good" : null));
         badges.Children.Add(Ui.Badge(mod.Enabled ? "Enabled" : "Disabled", mod.Enabled ? "accent" : "warn"));
-        badges.Children.Add(Ui.Badge(mod.HasManifest ? "Manifest" : (mod.AutoDeploy ? "Auto-deploy" : "Catalogued"),
-            mod.HasManifest || mod.AutoDeploy ? null : "warn"));
+        badges.Children.Add(Ui.Badge(
+            mod.HasManifest
+                ? "Manifest"
+                : fomodChoices
+                    ? "FOMOD choices"
+                    : mod.AutoDeploy ? "Auto-deploy" : "Catalogued",
+            mod.HasManifest || fomodChoices || mod.AutoDeploy ? null : "warn"));
         if (variableCount > 0)
         {
             badges.Children.Add(Ui.Badge($"{variableCount} value(s)", "accent"));
@@ -423,7 +431,10 @@ public partial class MainWindow
     private Border BuildVariantsCard(ModRecord mod)
     {
         var (card, body) = SectionCard("Installer variants");
+        var manifest = _viewModel.ManifestFor(mod);
+        var fomod = _viewModel.FomodFor(mod);
         var groups = _viewModel.GroupsFor(mod);
+        bool fomodChoices = manifest is null && fomod is not null && groups.Count > 0;
         var selected = mod.SelectedFileGroups.Count > 0
             ? mod.SelectedFileGroups.ToHashSet(StringComparer.OrdinalIgnoreCase)
             : groups.Where(group => group.DefaultSelected)
@@ -433,7 +444,9 @@ public partial class MainWindow
         if (groups.Count > 0)
         {
             body.Children.Add(Ui.Muted(
-                "Choose optional file groups. Base files are always deployed; saved choices travel in .vmmpack modlists.",
+                fomodChoices
+                    ? "Choose declared FOMOD option files. Only these mappings are used; scripts, conditions and dependency flags are not evaluated. Base files are always deployed."
+                    : "Choose optional file groups. Base files are always deployed; saved choices travel in .vmmpack modlists.",
                 true, 11));
             foreach (var group in groups)
             {
@@ -468,6 +481,13 @@ public partial class MainWindow
                 body.Children.Add(row);
             }
 
+            if (fomodChoices && selected.Count == 0)
+            {
+                body.Children.Add(Ui.Muted(
+                    "No FOMOD option is selected yet; only base files will deploy.",
+                    true, 11));
+            }
+
             if (mod.Installed)
             {
                 body.Children.Add(Ui.Muted(
@@ -480,7 +500,6 @@ public partial class MainWindow
             body.Children.Add(Ui.Muted("This package has no selectable file groups.", true));
         }
 
-        var fomod = _viewModel.FomodFor(mod);
         if (fomod is not null)
         {
             body.Children.Add(Ui.Rule(8, 2));
@@ -489,7 +508,9 @@ public partial class MainWindow
             header.Children.Add(Ui.Text(fomod.Name.Length > 0 ? fomod.Name : "Installer options", null, true, 12.5));
             body.Children.Add(header);
             body.Children.Add(Ui.Muted(
-                "Read-only preview — VI Mod Manager does not run FOMOD scripts or resolve its install logic.",
+                fomodChoices
+                    ? "Read-only preview. Scripts and dependency conditions are not run or resolved."
+                    : "Read-only preview — this package uses its manifest's file groups. Scripts and dependency conditions are not run or resolved.",
                 true, 11));
 
             foreach (var step in fomod.Steps.Take(8))
@@ -497,9 +518,21 @@ public partial class MainWindow
                 body.Children.Add(Ui.Muted(step.Name.Length > 0 ? step.Name : "Step", true, 11.5));
                 foreach (var group in step.Groups.Take(10))
                 {
-                    var options = string.Join(" · ", group.Options.Select(option => option.Name).Take(8));
+                    var options = string.Join(" · ", group.Options.Select(option =>
+                        option.Files.Count > 0 ? $"{option.Name} ({option.Files.Count})" : option.Name)
+                        .Take(8));
                     body.Children.Add(Ui.Inset(
                         Ui.Mono($"{group.Name}: {options}", true), new Thickness(10, 4)));
+                }
+            }
+
+            var notes = _viewModel.FomodNotesFor(mod);
+            if (notes.Count > 0)
+            {
+                body.Children.Add(Ui.Muted("FOMOD declaration notes:", true, 11));
+                foreach (string note in notes.Take(5))
+                {
+                    body.Children.Add(Ui.Muted("· " + note, true, 10.5));
                 }
             }
         }

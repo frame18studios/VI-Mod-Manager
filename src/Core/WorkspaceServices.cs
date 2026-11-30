@@ -19,6 +19,7 @@ public interface ILibraryService
     IReadOnlyList<PackageFile> FilesFor(ModRecord mod);
     IReadOnlyList<FileGroup> GroupsFor(ModRecord mod);
     FomodModule? FomodFor(ModRecord mod);
+    IReadOnlyList<string> FomodNotesFor(ModRecord mod);
     void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids);
     IReadOnlyList<ConflictNode> ConflictTree();
     void SetFileOverride(string destination, string winnerId);
@@ -121,6 +122,7 @@ internal sealed class LibraryService : ILibraryService
     public IReadOnlyList<PackageFile> FilesFor(ModRecord mod) => _manager.FilesFor(mod);
     public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => _manager.GroupsFor(mod);
     public FomodModule? FomodFor(ModRecord mod) => _manager.FomodFor(mod);
+    public IReadOnlyList<string> FomodNotesFor(ModRecord mod) => _manager.FomodNotesFor(mod);
     public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids) => _manager.SelectFileGroups(mod, ids);
     public IReadOnlyList<ConflictNode> ConflictTree() => _manager.ConflictTree();
     public void SetFileOverride(string destination, string winnerId) => _manager.SetFileOverride(destination, winnerId);

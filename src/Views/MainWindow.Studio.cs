@@ -191,7 +191,10 @@ public partial class MainWindow
             : Math.Clamp(Settings.MaxDownloadMb, AppSettings.MinDownloadMb, AppSettings.MaxDownloadMbLimit)
                 * 1024L * 1024L;
 
-    private async Task ImportFromUrlAsync(string? initialUrl)
+    private async Task ImportFromUrlAsync(
+        string? initialUrl,
+        bool startFetch = false,
+        IReadOnlyDictionary<string, string>? expectedSha256 = null)
     {
         Window dialog = CreateStudioWindow("Import from a link", 660, out StackPanel body);
         body.Children.Add(Ui.Muted(
@@ -372,7 +375,7 @@ public partial class MainWindow
             dialog.Close();
         };
 
-        fetch.Click += async (_, _) =>
+        async Task FetchAsync()
         {
             if (busy)
             {
@@ -454,6 +457,17 @@ public partial class MainWindow
                         cancellationToken: token,
                         maxBytes: EffectiveDownloadLimitBytes());
 
+                    if (expectedSha256 is not null
+                        && expectedSha256.TryGetValue(targetUri.ToString(), out string? expected)
+                        && expected.Length > 0
+                        && !string.Equals(expected, result.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        failures.Add($"{ShortLink(targetUri.ToString())}: SHA-256 does not match the modpack "
+                            + $"({ShortHash(result.Sha256)} expected {ShortHash(expected)}). The file was not queued.");
+                        TryDeleteFetched(result.Path);
+                        continue;
+                    }
+
                     queue.Add(result);
                     RememberLink(download.ToString());
                     ShowPreview(result);
@@ -498,7 +512,9 @@ public partial class MainWindow
                 fetch.IsEnabled = true;
                 cancel.Content = "Cancel";
             }
-        };
+        }
+
+        fetch.Click += async (_, _) => await FetchAsync();
 
         accept.Click += async (_, _) =>
         {
@@ -549,6 +565,11 @@ public partial class MainWindow
         body.Children.Add(buttons);
 
         dialog.Closed += (_, _) => downloadCts?.Cancel();
+
+        if (startFetch)
+        {
+            dialog.Opened += (_, _) => Dispatcher.UIThread.Post(() => _ = FetchAsync());
+        }
 
         try
         {
@@ -1017,6 +1038,9 @@ public partial class MainWindow
         || link.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
         || link.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)
         || link.EndsWith(".oiv", StringComparison.OrdinalIgnoreCase);
+
+    private static string ShortHash(string value) =>
+        value.Length <= 16 ? value : value[..16] + "…";
 
     private static string ShortLink(string link)
     {

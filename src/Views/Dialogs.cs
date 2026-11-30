@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
@@ -39,6 +40,100 @@ public static class Dialogs
             dialog.Close();
         }, danger ? "danger" : "primary");
         buttons.Children.Add(cancel);
+        buttons.Children.Add(accept);
+        body.Children.Add(buttons);
+
+        await dialog.ShowDialog(owner);
+        return confirmed;
+    }
+
+    /// <summary>
+    /// One itemized confirmation for the missing packages of an imported modpack. The caller only
+    /// builds a download queue when this dialog is accepted.
+    /// </summary>
+    public static async Task<bool> ModpackQueue(
+        Window owner,
+        string title,
+        string intro,
+        ModpackQueuePlan plan)
+    {
+        var (dialog, body) = Create(owner, title);
+        body.Children.Add(Body(intro));
+
+        var details = new StackPanel { Spacing = 8 };
+        if (plan.Items.Count > 0)
+        {
+            var rows = new StackPanel { Spacing = 8 };
+            foreach (ModpackQueueItem item in plan.Items.Take(30))
+            {
+                var row = Ui.VStack(2);
+                row.Children.Add(Ui.Text(item.Label, null, true, 13, FontWeight.SemiBold));
+                var meta = new List<string> { HostOf(item.Url) };
+                if (item.Length is long length && length > 0)
+                {
+                    meta.Add(FormatBytes(length));
+                }
+
+                if (item.Sha256.Length == 64)
+                {
+                    meta.Add("sha256 " + item.Sha256[..12] + "…");
+                }
+                else
+                {
+                    meta.Add("no saved hash");
+                }
+
+                row.Children.Add(Ui.Muted(string.Join(" · ", meta), true, 11));
+                rows.Children.Add(Ui.Inset(row, new Thickness(10, 8)));
+            }
+
+            if (plan.Items.Count > 30)
+            {
+                rows.Children.Add(Ui.Muted($"+ {plan.Items.Count - 30} more queued link(s)"));
+            }
+
+            details.Children.Add(rows);
+        }
+
+        foreach (string label in plan.WithoutLinks.Take(8))
+        {
+            details.Children.Add(Ui.Text("Manual import · " + label, "muted", true, 12));
+        }
+
+        if (plan.WithoutLinks.Count > 8)
+        {
+            details.Children.Add(Ui.Muted(
+                $"+ {plan.WithoutLinks.Count - 8} more package(s) without a saved link."));
+        }
+
+        foreach (string warning in plan.Warnings.Take(6))
+        {
+            details.Children.Add(Ui.Text("! " + warning, "muted", true));
+        }
+
+        if (details.Children.Count > 0)
+        {
+            body.Children.Add(new ScrollViewer
+            {
+                Content = details,
+                MaxHeight = 300,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            });
+        }
+
+        bool confirmed = false;
+        var buttons = Ui.HStack(10);
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        buttons.Children.Add(Ui.Btn("Cancel", dialog.Close, "ghost"));
+        var accept = Ui.Btn(
+            plan.Items.Count == 1 ? "Queue download" : $"Queue {plan.Items.Count} downloads",
+            () =>
+            {
+                confirmed = true;
+                dialog.Close();
+            },
+            "primary");
+        accept.IsEnabled = plan.Items.Count > 0;
         buttons.Children.Add(accept);
         body.Children.Add(buttons);
 
@@ -149,6 +244,9 @@ public static class Dialogs
         await dialog.ShowDialog(owner);
         return confirmed;
     }
+
+    private static string HostOf(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ? uri.Host : url;
 
     private static string FormatBytes(long bytes)
     {

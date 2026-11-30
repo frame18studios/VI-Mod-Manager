@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -171,7 +172,8 @@ public partial class MainWindow
 
         bool confirmed = await Dialogs.Confirm(this, "Import modpack",
             $"“{document.Name}” lists {document.Entries.Count} mod(s). No assets are included.\n\n"
-            + "Enabled states and saved settings will be applied to packages already in your library.",
+            + "Enabled states and saved settings will be applied to packages already in your library. "
+            + "Missing packages with saved HTTPS links can be queued afterwards.",
             "Import");
         if (!confirmed)
         {
@@ -183,27 +185,60 @@ public partial class MainWindow
             BeginBusy("Applying modpack…");
             ModpackApplyResult result = await Task.Run(() => _viewModel.ApplyModpack(document));
             RefreshAll();
-            await Dialogs.Info(this, "Modpack applied",
-                $"{result.Applied} mod(s) matched locally; {result.Missing.Count} still need their package files."
-                + (result.Warnings.Count > 0 ? "\n\n" + string.Join("\n", result.Warnings) : ""));
 
-            var links = result.Missing
-                .Where(entry => entry.SourceUrl.Length > 0)
-                .Select(entry => entry.SourceUrl)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            ModpackQueuePlan plan = ModpackQueue.Plan(result.Missing);
+            var warnings = result.Warnings
+                .Concat(plan.Warnings)
+                .Distinct(StringComparer.Ordinal)
                 .ToList();
-            if (links.Count == 0)
+            string warningText = warnings.Count > 0 ? "\n\n" + string.Join("\n", warnings) : "";
+
+            if (result.Missing.Count == 0)
+            {
+                await Dialogs.Info(this, "Modpack applied",
+                    $"{result.Applied} mod(s) matched your library and their saved settings were applied."
+                    + warningText);
+                return;
+            }
+
+            if (plan.Items.Count == 0)
+            {
+                string manual = plan.WithoutLinks.Count > 0
+                    ? "\n\nNo saved HTTPS links were available for:\n"
+                        + string.Join("\n", plan.WithoutLinks.Take(12))
+                        + (plan.WithoutLinks.Count > 12
+                            ? $"\n… and {plan.WithoutLinks.Count - 12} more"
+                            : "")
+                    : "";
+                await Dialogs.Info(this, "Missing packages",
+                    $"{result.Applied} of {document.Entries.Count} mod(s) matched your library; "
+                    + $"{result.Missing.Count} still need their package files."
+                    + manual
+                    + "\n\nImport those package files manually, then apply the modpack again."
+                    + warningText);
+                return;
+            }
+
+            var reviewed = new ModpackQueuePlan(plan.Items, plan.WithoutLinks, warnings);
+            string intro =
+                $"{result.Applied} of {document.Entries.Count} mod(s) matched your library. "
+                + $"{result.Missing.Count} still need their package files.\n\n"
+                + "Only saved https:// links are queued. Nothing downloads until you confirm; "
+                + "downloads can be stopped and resumed, and saved SHA-256 values are checked when present.";
+            bool queueConfirmed = await Dialogs.ModpackQueue(this, "Missing packages", intro, reviewed);
+            IReadOnlyList<ModpackQueueItem> queued = reviewed.AfterConfirmation(queueConfirmed);
+            if (queued.Count == 0)
             {
                 return;
             }
 
-            bool fetch = await Dialogs.Confirm(this, "Fetch missing packages",
-                $"{links.Count} saved download link(s) are available. Open them in the queued importer?",
-                "Open importer");
-            if (fetch)
-            {
-                await ImportFromUrlAsync(string.Join(Environment.NewLine, links));
-            }
+            var expectedSha256 = queued
+                .Where(item => item.Sha256.Length == 64)
+                .ToDictionary(item => item.Url, item => item.Sha256, StringComparer.OrdinalIgnoreCase);
+            await ImportFromUrlAsync(
+                string.Join(Environment.NewLine, queued.Select(item => item.Url)),
+                startFetch: true,
+                expectedSha256: expectedSha256);
         }
         catch (Exception exception)
         {

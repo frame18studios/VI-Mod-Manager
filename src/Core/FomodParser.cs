@@ -8,29 +8,46 @@ using System.Xml.Linq;
 
 namespace ViModManager.Core;
 
+/// <summary>
+/// A declared FOMOD file or folder mapping. It is inert data; no installer code is run and no
+/// condition or dependency rule is resolved.
+/// </summary>
+public sealed record FomodFileMapping(string Source, string Destination, bool IsFolder);
+
 /// <summary>A read-only description of a FOMOD installer wizard. No scripts or installers are run.</summary>
-public sealed record FomodOption(string Name, string Description);
+public sealed record FomodOption(
+    string Name,
+    string Description,
+    IReadOnlyList<FomodFileMapping> Files);
 public sealed record FomodGroup(string Name, string Type, IReadOnlyList<FomodOption> Options);
 public sealed record FomodStep(string Name, IReadOnlyList<FomodGroup> Groups);
 public sealed record FomodModule(
     string Name,
     string Author,
     string Description,
+    IReadOnlyList<FomodFileMapping> RequiredFiles,
+    IReadOnlyList<FomodFileMapping> ConditionalFiles,
     IReadOnlyList<FomodStep> Steps);
 
+/// <summary>Parsed FOMOD metadata and the package entry names it was read beside.</summary>
+public sealed record FomodPackage(FomodModule? Module, IReadOnlyList<string> Entries);
+
 /// <summary>
-/// Parses the published, plain-XML FOMOD <c>ModuleConfig.xml</c> shape for preview purposes only.
-/// DTDs and external entities are prohibited, the document is size-bounded, and files are read
-/// from a ZIP without extraction. It does not decide which files a FOMOD would install.
+/// Parses the published, plain-XML FOMOD <c>ModuleConfig.xml</c> shape. DTDs and external
+/// entities are prohibited, the document is size-bounded, and files are read from a ZIP without
+/// extraction. Declared file mappings are exposed as data; installer scripts, dependency
+/// conditions and selection logic are never executed or resolved.
 /// </summary>
 public static class FomodParser
 {
     public const string RelativePath = "fomod/ModuleConfig.xml";
     private const int MaxXmlBytes = 256 * 1024;
     private const int MaxText = 240;
+    private const int MaxPath = 1024;
     private const int MaxSteps = 32;
     private const int MaxGroups = 64;
     private const int MaxOptions = 200;
+    private const int MaxMappings = 500;
 
     public static FomodModule Read(string xml)
     {
@@ -61,21 +78,45 @@ public static class FomodParser
         }
     }
 
-    public static FomodModule? ReadFromPackage(string packagePath)
+    public static FomodModule? ReadFromPackage(string packagePath) =>
+        ReadPackage(packagePath).Module;
+
+    /// <summary>
+    /// Reads the FOMOD entry and the archive's file names in one pass. A missing or unreadable
+    /// FOMOD leaves <see cref="FomodPackage.Module"/> null without rejecting the package.
+    /// </summary>
+    public static FomodPackage ReadPackage(string packagePath)
     {
+        var entries = new List<string>();
         if (!File.Exists(packagePath))
         {
-            return null;
+            return new FomodPackage(null, entries);
         }
 
         try
         {
             using ZipArchive archive = Packages.OpenArchive(packagePath);
-            ZipArchiveEntry? entry = archive.Entries.FirstOrDefault(candidate =>
-                string.Equals(Normalize(candidate.FullName), RelativePath, StringComparison.OrdinalIgnoreCase));
+            foreach (ZipArchiveEntry candidate in archive.Entries)
+            {
+                if (candidate.Name.Length > 0)
+                {
+                    entries.Add(candidate.FullName.Replace('\\', '/'));
+                }
+            }
+
+            // Resolve through the same single-wrapper stripping used by auto-deploy, so a
+            // package with one top-level folder still exposes its FOMOD declaration.
+            string? rawPath = Packages.EntrySourceMap(entries)
+                .Where(pair => string.Equals(pair.Key, RelativePath, StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Value)
+                .FirstOrDefault();
+            ZipArchiveEntry? entry = rawPath is null
+                ? null
+                : archive.Entries.FirstOrDefault(candidate =>
+                    string.Equals(Normalize(candidate.FullName), Normalize(rawPath), StringComparison.OrdinalIgnoreCase));
             if (entry is null || entry.Length > MaxXmlBytes)
             {
-                return null;
+                return new FomodPackage(null, entries);
             }
 
             using var stream = new MemoryStream();
@@ -93,12 +134,14 @@ public static class FomodParser
                 }
             }
 
-            return Read(System.Text.Encoding.UTF8.GetString(stream.ToArray()));
+            return new FomodPackage(
+                Read(System.Text.Encoding.UTF8.GetString(stream.ToArray())),
+                entries);
         }
         catch (Exception exception) when (exception is PackageException or IOException
             or InvalidDataException or UnauthorizedAccessException or XmlException)
         {
-            return null;
+            return new FomodPackage(null, entries);
         }
     }
 
@@ -143,7 +186,8 @@ public static class FomodParser
 
                         options.Add(new FomodOption(
                             Clean(Attribute(plugin, "name")),
-                            Clean(Text(Element(plugin, "description")))));
+                            Clean(Text(Element(plugin, "description"))),
+                            Files(plugin)));
                     }
 
                     groups.Add(new FomodGroup(
@@ -160,7 +204,89 @@ public static class FomodParser
             Clean(Text(Element(root, "name"))),
             Clean(Text(Element(root, "author"))),
             Clean(Text(Element(root, "description"))),
+            Files(root, "requiredInstallFiles"),
+            ConditionalFiles(root),
             steps);
+    }
+
+    /// <summary>
+    /// Reads only explicit file and folder declarations. Priorities, flags and condition rules
+    /// are ignored because they describe installer behavior that this app does not run.
+    /// </summary>
+    private static IReadOnlyList<FomodFileMapping> Files(
+        XElement parent,
+        string containerName = "files")
+    {
+        XElement? files = Element(parent, containerName);
+        if (files is null)
+        {
+            return Array.Empty<FomodFileMapping>();
+        }
+
+        var mappings = new List<FomodFileMapping>();
+        foreach (XElement element in files.Elements().Take(MaxMappings))
+        {
+            FomodFileMapping? mapping = Mapping(element);
+            if (mapping is not null)
+            {
+                mappings.Add(mapping);
+            }
+        }
+
+        return mappings;
+    }
+
+    /// <summary>
+    /// Collects condition-gated declarations so they can be excluded from the unconditional base
+    /// set. Their conditions are never evaluated and they are never deployed automatically.
+    /// </summary>
+    private static IReadOnlyList<FomodFileMapping> ConditionalFiles(XElement root)
+    {
+        XElement? conditional = Element(root, "conditionalFileInstalls");
+        if (conditional is null)
+        {
+            return Array.Empty<FomodFileMapping>();
+        }
+
+        var mappings = new List<FomodFileMapping>();
+        foreach (XElement element in conditional.Descendants().Take(MaxMappings))
+        {
+            FomodFileMapping? mapping = Mapping(element);
+            if (mapping is not null)
+            {
+                mappings.Add(mapping);
+            }
+        }
+
+        return mappings;
+    }
+
+    private static FomodFileMapping? Mapping(XElement element)
+    {
+        string type = element.Name.LocalName.ToLowerInvariant();
+        if (type != "file" && type != "folder")
+        {
+            return null;
+        }
+
+        string source = CleanPath(Attribute(element, "source"));
+        string destination = CleanPath(Attribute(element, "destination"));
+        if (source.Length == 0)
+        {
+            return null;
+        }
+
+        if (destination.Length == 0)
+        {
+            if (type != "folder")
+            {
+                return null;
+            }
+
+            destination = ".";
+        }
+
+        return new FomodFileMapping(source, destination, type == "folder");
     }
 
     private static XElement? Element(XElement parent, string name) =>
@@ -175,4 +301,9 @@ public static class FomodParser
 
     private static string Clean(string? value) =>
         new string((value ?? "").Where(character => !char.IsControl(character)).Take(MaxText).ToArray()).Trim();
+
+    private static string CleanPath(string? value) =>
+        new string((value ?? "").Where(character => !char.IsControl(character)).Take(MaxPath).ToArray())
+            .Trim()
+            .Replace('\\', '/');
 }

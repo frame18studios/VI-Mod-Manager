@@ -138,7 +138,9 @@ A manifest can offer optional variants without shipping different archives. Each
 ]
 ```
 
-The user chooses groups in the Library. Group ids are validated as safe tokens, group file counts are bounded, and the final base-plus-selection mapping is rechecked for duplicate destinations before deployment. Choices are stored on the package record and included in `.vmmpack` modlists. If a package also contains a standard `fomod/ModuleConfig.xml`, VI Mod Manager shows its steps and options as a **read-only preview**; it never runs FOMOD install logic or resolves FOMOD conditions.
+The user chooses groups in the Library. Group ids are validated as safe tokens, group file counts are bounded, and the final base-plus-selection mapping is rechecked for duplicate destinations before deployment. Choices are stored on the package record and included in `.vmmpack` modlists.
+
+A package that declares its own manifest uses those groups. If a package has no manifest but contains a standard `fomod/ModuleConfig.xml`, its explicit `<file>` and `<folder>` declarations become selectable groups in the Library. Sources are matched against the archive after the same single-wrapper stripping used by auto-deploy, destinations are path-validated, unreferenced files form the always-deployed base set, and every FOMOD group starts unselected. The installer steps are also shown as a read-only preview. Scripts, flags, dependency conditions and installer selection logic are never executed or resolved, and condition-gated file installs are not deployed automatically.
 
 ---
 

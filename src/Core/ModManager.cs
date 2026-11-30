@@ -670,6 +670,9 @@ public sealed class ModManager
 
         List<PackageFile> files = plannedFiles;
         bool autoDeploy = manifest is null && files.Count > 0;
+        bool hasFomod = info.Entries.Any(entry =>
+            entry.Replace('\\', '/').TrimStart('/')
+                .EndsWith("fomod/ModuleConfig.xml", StringComparison.OrdinalIgnoreCase));
 
         var record = new ModRecord
         {
@@ -680,9 +683,11 @@ public sealed class ModManager
             Author = Text(manifest?["author"]) ?? (oiv is { Author.Length: > 0 } ? oiv.Author : null) ?? "Unknown",
             Description = Text(manifest?["description"])
                 ?? (oiv is { Description.Length: > 0 } ? oiv.Description : null)
-                ?? (autoDeploy
-                    ? "Manifest-free package. Every safe file is deployed to the same relative path in the target folder."
-                    : "No description provided."),
+                ?? (hasFomod && autoDeploy
+                    ? "FOMOD package. Declared file and folder mappings appear as selectable groups; scripts and conditions are not evaluated."
+                    : autoDeploy
+                        ? "Manifest-free package. Every safe file is deployed to the same relative path in the target folder."
+                        : "No description provided."),
             Package = Path.GetFileName(destination),
             Enabled = true,
             Installed = false,
@@ -977,6 +982,7 @@ public sealed class ModManager
     public List<PackageFile> FilesFor(ModRecord mod, bool honorOverrides = true)
     {
         var manifest = ManifestFor(mod);
+        string package = Path.Combine(ModsDir, mod.Package);
         List<PackageFile> files;
         if (manifest is not null)
         {
@@ -991,13 +997,23 @@ public sealed class ModManager
                 return new List<PackageFile>();
             }
 
-            files = new List<PackageFile>();
-            foreach (var file in mod.AutoFiles)
+            FomodChoicePlan plan = Cache.FomodPlan(package);
+            if (plan.HasDeclarations)
             {
-                files.Add(new PackageFile(Paths.SafeRelative(file.Source), Paths.SafeRelative(file.Destination)));
+                files = FomodChoices.Files(
+                    plan,
+                    mod.UseDefaultFileGroups ? null : mod.SelectedFileGroups);
             }
+            else
+            {
+                files = new List<PackageFile>();
+                foreach (var file in mod.AutoFiles)
+                {
+                    files.Add(new PackageFile(Paths.SafeRelative(file.Source), Paths.SafeRelative(file.Destination)));
+                }
 
-            Packages.ValidateDestinations(files);
+                Packages.ValidateDestinations(files);
+            }
         }
 
         if (!honorOverrides)
@@ -1012,12 +1028,32 @@ public sealed class ModManager
         }).ToList();
     }
 
-    /// <summary>Optional file groups offered by this package's manifest.</summary>
-    public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => ConditionalFiles.Parse(ManifestFor(mod));
+    /// <summary>
+    /// Optional file groups from the package manifest, or, for a manifest-free package with a
+    /// FOMOD, the groups derived from its explicit file and folder declarations.
+    /// </summary>
+    public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod)
+    {
+        JsonObject? manifest = ManifestFor(mod);
+        return manifest is not null
+            ? ConditionalFiles.Parse(manifest)
+            : Cache.FomodPlan(Path.Combine(ModsDir, mod.Package)).Groups;
+    }
 
     /// <summary>A read-only view of a FOMOD wizard, if the package happens to include one.</summary>
     public FomodModule? FomodFor(ModRecord mod) =>
-        FomodParser.ReadFromPackage(Path.Combine(ModsDir, mod.Package));
+        Cache.Fomod(Path.Combine(ModsDir, mod.Package));
+
+    /// <summary>Declarations that were skipped while deriving FOMOD file groups.</summary>
+    public IReadOnlyList<string> FomodNotesFor(ModRecord mod)
+    {
+        if (ManifestFor(mod) is not null)
+        {
+            return Array.Empty<string>();
+        }
+
+        return Cache.FomodPlan(Path.Combine(ModsDir, mod.Package)).Notes;
+    }
 
     /// <summary>Stores chosen variant ids after dropping ids the manifest no longer has.</summary>
     public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids)
@@ -1101,7 +1137,13 @@ public sealed class ModManager
             return $"{count} declared file(s)";
         }
 
-        return mod.AutoDeploy ? $"{count} auto-detected file(s)" : "Catalogued only";
+        if (!mod.AutoDeploy)
+        {
+            return "Catalogued only";
+        }
+
+        bool fomodDeclarations = Cache.FomodPlan(Path.Combine(ModsDir, mod.Package)).HasDeclarations;
+        return fomodDeclarations ? $"{count} FOMOD file(s)" : $"{count} auto-detected file(s)";
     }
 
     public Dictionary<string, string> ConfigValues(ModRecord mod)
@@ -1205,6 +1247,9 @@ public sealed class ModManager
             plan.Warnings.Add(warning);
         }
 
+        FomodChoicePlan fomod = manifest is null && mod.AutoDeploy
+            ? Cache.FomodPlan(Path.Combine(ModsDir, mod.Package))
+            : FomodChoicePlan.Empty;
         List<PackageFile> files;
         try
         {
@@ -1218,7 +1263,9 @@ public sealed class ModManager
             {
                 if (FilesFor(mod, honorOverrides: false).Count == 0)
                 {
-                    plan.Blockers.Add("This package contains no deployable files.");
+                    plan.Blockers.Add(fomod.HasChoices
+                        ? "No FOMOD option is selected and this package has no base files. Choose an option in the Library."
+                        : "This package contains no deployable files.");
                 }
                 else
                 {
@@ -1231,6 +1278,12 @@ public sealed class ModManager
         {
             files = new List<PackageFile>();
             plan.Blockers.Add(exception.Message);
+        }
+
+        if (fomod.HasDeclarations)
+        {
+            plan.Warnings.Add(
+                "FOMOD mappings use declared file and folder entries only; scripts and dependency conditions are not evaluated.");
         }
 
         string package = Path.Combine(ModsDir, mod.Package);
@@ -2670,9 +2723,15 @@ public sealed class ModManager
         foreach (ModpackEntry entry in document.Entries)
         {
             ModRecord? mod = ModpackBundles.FindMatch(entry, mods);
-            if (mod is null || !matched.Add(mod.Id))
+            if (mod is null)
             {
                 missing.Add(entry);
+                continue;
+            }
+
+            if (!matched.Add(mod.Id))
+            {
+                warnings.Add($"Skipped a duplicate entry for {mod.Name}.");
                 continue;
             }
 

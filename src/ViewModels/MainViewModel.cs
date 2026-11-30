@@ -38,6 +38,7 @@ public sealed class MainViewModel
     public IReadOnlyList<PackageFile> FilesFor(ModRecord mod) => Services.Library.FilesFor(mod);
     public IReadOnlyList<FileGroup> GroupsFor(ModRecord mod) => Services.Library.GroupsFor(mod);
     public FomodModule? FomodFor(ModRecord mod) => Services.Library.FomodFor(mod);
+    public IReadOnlyList<string> FomodNotesFor(ModRecord mod) => Services.Library.FomodNotesFor(mod);
     public void SelectFileGroups(ModRecord mod, IReadOnlyCollection<string> ids) =>
         Services.Library.SelectFileGroups(mod, ids);
     public IReadOnlyList<ConflictNode> ConflictTree() => Services.Library.ConflictTree();
