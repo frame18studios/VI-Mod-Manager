@@ -5,7 +5,7 @@
 <h1 align="center">VI Mod Manager</h1>
 
 <p align="center">
-  An independent, open-source GTA VI mod manager for Windows.
+  An independent, open-source VI mod manager for Windows.
 </p>
 
 <p align="center">
