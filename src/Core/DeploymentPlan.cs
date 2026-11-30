@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using ViModManager.Models;
 
 namespace ViModManager.Core;
 
@@ -21,6 +22,15 @@ public sealed class DeploymentPlanEntry
 
     /// <summary>Name of an installed package that also claims this destination, if any.</summary>
     public string? ConflictOwner { get; set; }
+
+    /// <summary>True when this entry is a manifest-declared text patch, not an archive payload.</summary>
+    public bool IsPatch { get; set; }
+
+    /// <summary>
+    /// The deployed record whose bytes this plan keeps. Set only when an incremental replacement
+    /// verified the destination unchanged, so the install writes nothing for this entry.
+    /// </summary>
+    public InstalledFile? ReusePrevious { get; set; }
 }
 
 /// <summary>

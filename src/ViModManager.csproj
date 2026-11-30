@@ -8,9 +8,9 @@
     <AssemblyName>ViModManager</AssemblyName>
     <RootNamespace>ViModManager</RootNamespace>
     <Product>VI Mod Manager</Product>
-    <Version>0.4</Version>
-    <FileVersion>0.4</FileVersion>
-    <AssemblyVersion>0.4</AssemblyVersion>
+    <Version>0.5</Version>
+    <FileVersion>0.5</FileVersion>
+    <AssemblyVersion>0.5</AssemblyVersion>
 
     <Description>GTA VI mod manager with a local package library and reversible mod deployment.</Description>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>

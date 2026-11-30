@@ -315,6 +315,60 @@ public sealed class DeploymentPlanTests : IDisposable
     }
 
     [Fact]
+    public void PlanIncludesDeclaredPatchWrites()
+    {
+        ModManager manager = NewManager();
+        string manifest = """
+        {
+          "id": "patch-plan",
+          "name": "Patch Plan",
+          "files": [ { "source": "payload.bin", "destination": "payload.bin" } ],
+          "patches": [ { "file": "settings.ini", "set": { "Graphics.Quality": "high" } } ]
+        }
+        """;
+        var (mod, _) = manager.ImportPackage(Package("patch-plan", manifest, ("payload.bin", "payload")));
+        string target = Target();
+        File.WriteAllText(Path.Combine(target, "settings.ini"), "[Graphics]\nQuality=low\n", new UTF8Encoding(false));
+
+        DeploymentPlan plan = manager.BuildPlan(mod, target);
+
+        Assert.True(plan.CanDeploy);
+        DeploymentPlanEntry patch = Assert.Single(plan.Entries, entry => entry.IsPatch);
+        Assert.Equal("settings.ini", patch.Destination);
+        Assert.Equal("replace", patch.Action);
+        Assert.True(patch.BytesToWrite > 0);
+        Assert.Equal(new FileInfo(Path.Combine(target, "settings.ini")).Length, patch.BytesToBackup);
+        Assert.Equal(1, plan.AddCount);
+        Assert.Equal(1, plan.ReplaceCount);
+    }
+
+    [Fact]
+    public void PlanBlocksAMalformedPatchTargetBeforeWriting()
+    {
+        ModManager manager = NewManager();
+        string manifest = """
+        {
+          "id": "bad-patch",
+          "name": "Bad Patch",
+          "files": [ { "source": "payload.bin", "destination": "payload.bin" } ],
+          "patches": [ { "file": "settings.xml", "set": { "config/graphics/quality": "high" } } ]
+        }
+        """;
+        var (mod, _) = manager.ImportPackage(Package("bad-patch", manifest, ("payload.bin", "payload")));
+        string target = Target();
+        File.WriteAllText(Path.Combine(target, "settings.xml"), "<config><graphics></graphics></config>");
+
+        DeploymentPlan plan = manager.BuildPlan(mod, target);
+
+        Assert.False(plan.CanDeploy);
+        Assert.Contains(plan.Blockers, blocker =>
+            blocker.Contains("settings.xml", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(plan.Entries);
+        Assert.Throws<PackageException>(() => manager.Install(mod, target));
+        Assert.False(File.Exists(Path.Combine(target, "payload.bin")));
+    }
+
+    [Fact]
     public void PlanBlocksWhenADirectoryOccupiesTheDestination()
     {
         ModManager manager = NewManager();

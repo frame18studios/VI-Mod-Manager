@@ -221,7 +221,7 @@ public static class ModpackBundles
         }
         catch (JsonException)
         {
-            throw new PackageException("That file is not a readable v0.4 modpack.");
+            throw new PackageException($"That file is not a readable {Extension} modpack.");
         }
 
         if (document is null || document.Version != CurrentVersion)

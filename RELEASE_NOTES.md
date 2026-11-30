@@ -1,3 +1,31 @@
+# VI Mod Manager — v0.5
+
+v0.5 is the current release. Previous published release: [v0.4](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4).
+
+## What's new
+
+- **Incremental version updates** — replacing a deployed package with a newer archive rewrites only the payloads that changed. A file is kept only when its archive entry (size and CRC-32) and its deployed SHA-256 both match, so unchanged files are not extracted, backed up or written; the original pre-deployment backup carries over and an unload still restores the true original. Files the new version drops are restored to their originals.
+- **Restore from history** — *Deployed*, *Unloaded* and *Updated* entries record the deployment they replaced. Restore one from the History page to return to that state, redeploying from the library archive or from the copy kept aside when a replacement retired it. The log keeps the latest 500 entries, kept archives are capped at 4 GiB oldest-first, and **Clear log** removes them.
+- **Patch writes in the pre-deploy plan** — declared `patches` targets now appear with their exact output size. Malformed or oversized targets, and a path that is both deployed and patched, block the deploy before anything is written.
+- **Safe replacement preflight** — a replacement is planned before the current version is unloaded; a blocked plan (missing source, changed archive, full volume, bad patch target) leaves the deployed package exactly as it was.
+- **Opt-in hard-link deployment** — same-volume payloads can be linked from a content-addressed payload cache instead of copied. Any link failure falls back to an ordinary copy.
+- **Verify and repair** — compare every deployed file with the hash recorded at install and re-extract only the missing or externally changed payloads.
+- **Declared text patches** — manifest `patches` entries update declared keys in `.ini`, `.cfg`, `.json` and `.xml` files while preserving every other key and comment; XML never resolves a DTD or entity.
+- **Config merge** — generated values merge into an existing JSON config, changing only the keys the package owns. An unchanged sync writes nothing, and a crash during a merged write is recovered on the next launch.
+- **Declarative FOMOD choices** — a plain-XML `fomod/ModuleConfig.xml` becomes selectable file groups with `SelectAll`, `SelectExactlyOne` and `SelectAtMostOne` types and `<flagDependency>`/`<fileDependency>` filtering. Installer scripts are never run.
+- **Modpack queue** — missing entries in an imported `.vmmpack` that carry a saved HTTPS link can enter the existing download queue after confirmation; entries without a link are listed for manual import.
+- **Storage report** — the Settings storage section reports library, backup and payload-cache usage.
+- **Manifest schema v1** — `docs/vmm-manifest.schema.json` and `docs/manifest-template.json` describe the package format for editors and the Mod Maker.
+- **Faster planning** — package and payload digests are memoized, so a large archive is fully read once per real change instead of once per plan and once per deploy.
+
+## Fixes
+
+- A blocked package replacement no longer unloads the current version first.
+- Deploy-plan totals now include declared patch output and exclude retained payloads and carried backups.
+- Kept restore archives can no longer grow without a size bound.
+
+Verification: `dotnet build ViModManager.slnx -c Release -v q --nologo` — 0 warnings, 0 errors; `dotnet test tests/ViModManager.Tests.csproj -c Release --nologo` — 251/251 passed. Version label: `0.5`.
+
 # VI Mod Manager — v0.4
 
 v0.4 is published. Previous published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3).

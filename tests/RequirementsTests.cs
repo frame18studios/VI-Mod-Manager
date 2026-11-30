@@ -99,7 +99,7 @@ public sealed class RequirementsTests : IDisposable
         Assert.Contains(warnings, warning => warning.Contains("is disabled", StringComparison.Ordinal));
         Assert.Contains(warnings, warning => warning.Contains("not deployed", StringComparison.Ordinal));
         Assert.Contains(warnings, warning => warning.Contains("not in this library", StringComparison.Ordinal));
-        Assert.Contains(warnings, warning => warning.Contains("Needs VI Mod Manager", StringComparison.Ordinal));
+        Assert.DoesNotContain(warnings, warning => warning.Contains("Needs VI Mod Manager", StringComparison.Ordinal));
         Assert.Contains(warnings, warning => warning.Contains("does not verify game versions", StringComparison.Ordinal));
         Assert.DoesNotContain(warnings, warning => warning.Contains("Soft Pack", StringComparison.Ordinal));
     }
@@ -124,7 +124,7 @@ public sealed class RequirementsTests : IDisposable
 
         Assert.True(plan.CanDeploy);
         Assert.Contains(plan.Warnings, warning => warning.Contains("Ghost Pack", StringComparison.Ordinal));
-        Assert.Contains(plan.Warnings, warning => warning.Contains("VI Mod Manager", StringComparison.Ordinal));
+        Assert.DoesNotContain(plan.Warnings, warning => warning.Contains("VI Mod Manager", StringComparison.Ordinal));
         Assert.Equal(2, Assert.Single(manager.ListMods()).Requirements.Count);
     }
 

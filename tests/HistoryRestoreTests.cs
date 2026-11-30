@@ -81,6 +81,27 @@ public sealed class HistoryRestoreTests : IDisposable
     }
 
     [Fact]
+    public void KeptArchivesAreCappedOldestFirstWithoutLosingTheEntry()
+    {
+        ModManager manager = NewManager();
+        string target = Target();
+        var (first, _) = manager.ImportPackage(Package("v1", "first"));
+        manager.Install(first, target);
+        manager.HistoryArchiveCapBytes = 1;
+
+        ModRecord second = manager.ReplacePackage(first, Package("v2", "second"), target);
+
+        int kept = Directory.Exists(manager.HistoryDir)
+            ? Directory.GetFiles(manager.HistoryDir).Length
+            : 0;
+        Assert.Equal(0, kept);
+        HistoryEntry entry = manager.History.Current.Entries.Single(item => item.Action == "Updated");
+        Assert.Null(entry.PreviousArchive);
+        Assert.True(entry.PreviousInstalled);
+        Assert.True(second.Installed);
+    }
+
+    [Fact]
     public void ClearingTheLogDropsTheArchivesKeptForRestore()
     {
         ModManager manager = NewManager();

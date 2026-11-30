@@ -68,6 +68,46 @@ public sealed class IncrementalReplaceTests : IDisposable
     }
 
     [Fact]
+    public void AReplacementPlanKeepsUnchangedPayloadsAndCountsOnlyNewBytes()
+    {
+        ModManager manager = NewManager();
+        string target = Target();
+        var (first, _) = manager.ImportPackage(Package("v1", ("a.txt", "same"), ("b.txt", "old")));
+        manager.Install(first, target);
+        var (second, _) = manager.ImportPackage(Package("v2", ("a.txt", "same"), ("b.txt", "new")));
+
+        DeploymentPlan plan = manager.BuildPlan(second, target, first.Id, first);
+
+        Assert.True(plan.CanDeploy);
+        DeploymentPlanEntry kept = Assert.Single(plan.Entries, entry => entry.Destination == "a.txt");
+        Assert.Equal("keep", kept.Action);
+        Assert.Equal(0, kept.BytesToWrite);
+        Assert.NotNull(kept.ReusePrevious);
+        DeploymentPlanEntry changed = Assert.Single(plan.Entries, entry => entry.Destination == "b.txt");
+        Assert.Equal("replace", changed.Action);
+        Assert.Equal(Encoding.UTF8.GetByteCount("new"), plan.BytesToWrite);
+        Assert.Equal(0, plan.BytesToBackup);
+    }
+
+    [Fact]
+    public void ABlockedReplacementLeavesTheCurrentDeploymentUntouched()
+    {
+        ModManager manager = NewManager();
+        string target = Target();
+        var (first, _) = manager.ImportPackage(Package("v1", ("a.txt", "first")));
+        manager.Install(first, target);
+        manager.FreeSpaceProbe = _ => 1024;
+
+        Assert.Throws<PackageException>(() =>
+            manager.ReplacePackage(first, Package("v2", ("a.txt", "second")), target));
+
+        Assert.True(first.Installed);
+        Assert.Equal("first", File.ReadAllText(Path.Combine(target, "a.txt")));
+        ModRecord remaining = Assert.Single(manager.ListMods());
+        Assert.Equal(first.Sha256, remaining.Sha256);
+    }
+
+    [Fact]
     public void FilesTheNewVersionDropsAreRestoredToTheirOriginals()
     {
         ModManager manager = NewManager();

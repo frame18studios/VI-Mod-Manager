@@ -13,12 +13,12 @@
   <img alt="Avalonia 11" src="https://img.shields.io/badge/Avalonia-11-8B44AC" />
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" />
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-FF5CA8" />
-  <img alt="v0.4" src="https://img.shields.io/badge/version-v0.4-FF5CA8" />
+  <img alt="v0.5" src="https://img.shields.io/badge/version-v0.5-FF5CA8" />
 </p>
 
 > **Independent community project.** Not affiliated with, endorsed by, sponsored by, or authorized by Rockstar Games or Take-Two Interactive. "Grand Theft Auto VI" and "GTA VI" are trademarks of their respective owners; references describe the project's folder workflow only and claim no endorsement, compatibility, or support.
 >
-> **v0.4 is experimental.** It adds `vmm://` install links, asset-free `.vmmpack` modlists, opt-in read-only checks of saved source links, selectable manifest variants, per-file conflict overrides, opt-in library deduplication, file-only script renaming, saved script sets and data-only opaque container handoff on top of v0.3's package management, link fetching, mod maker, pre-deploy planning and reversible deployment. [v0.4](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4) is the latest published build; [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3) remains available. RPF parsing/editing and game-file overrides are **not** included. GTA VI local folder targets: loose files only; `.rpf`/`.rpf9` containers stay opaque payloads.
+> **v0.5 is experimental.** It adds incremental version updates that rewrite only changed payloads, restorable deployment history, patch writes in the pre-deploy plan, opt-in hard-link deployment, verify-and-repair, declared text patches and FOMOD group types on top of v0.4's install links, asset-free `.vmmpack` modlists, read-only link checks, selectable variants, per-file conflict overrides, library deduplication, script management and data-only opaque container handoff. [v0.5](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.5) is the latest published build; [v0.4](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4) remains available. RPF parsing/editing and game-file overrides are **not** included. GTA VI local folder targets: loose files only; `.rpf`/`.rpf9` containers stay opaque payloads.
 >
 > **No game content or bypasses.** This repository and its releases contain no mods, game files, game assets, or mod-download links. The app deploys mod files as data; it does not execute package code, inspect proprietary containers, or bypass DRM/anti-cheat. You supply your own packages and are responsible for your rights to use them.
 
@@ -26,14 +26,14 @@
 
 ## Download
 
-Grab one of the two standalone Windows x64 executables from the [v0.4 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4). No installer or archive is required — just run the EXE. The previous [v0.3 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3) remains available. The [`publish/` folder](publish/) holds local reference copies; the tagged release assets are authoritative.
+Grab one of the two standalone Windows x64 executables from the [v0.5 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.5). No installer or archive is required — just run the EXE. The previous [v0.4 release](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4) remains available. The [`publish/` folder](publish/) holds local reference copies; the tagged release assets are authoritative.
 
 | File | Size | Requirements |
 | --- | --- | --- |
 | `ViModManager.exe` | ~46 MB | None — self-contained, includes the .NET 10 runtime. |
 | `ViModManager-light.exe` | ~26 MB | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) must already be installed. |
 
-The published v0.2 highlights, the v0.3 changes and the v0.4 additions are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md). GitHub Releases are the authoritative download source; the committed `publish/` EXEs are local reference copies, not the authoritative assets. v0.4 is the current published release. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
+The v0.3 changes, the v0.4 additions and the v0.5 updates are documented in [RELEASE_NOTES.md](RELEASE_NOTES.md). GitHub Releases are the authoritative download source; the committed `publish/` EXEs are local reference copies, not the authoritative assets. v0.5 is the current release. Those EXEs are unsigned while the SignPath application is pending, so Windows SmartScreen may show an "unknown publisher" prompt on first launch. Verify any download against `SHA256SUMS.txt` from the same release.
 
 > **Where to put it:** Run the EXE from any writable folder. Avoid `Program Files` or other protected locations. On first launch the app creates `data/`, `mods/`, and `backups/` beside the EXE, or under `VIMM_DATA_ROOT` (or `VMM_DATA_ROOT`) if that variable is set. Only one instance can use a given data root at a time; a second launch is refused until the first is closed.
 
@@ -71,14 +71,14 @@ Try the workflow safely with [`examples/example-package-demo.zip`](examples/exam
 - **Mod maker** — choose your own files, map each to a destination, and build a standard `vmm-manifest.json` package that imports like any other. Runs off the UI thread with byte progress, cancellation, and streamed storage for large payloads.
 - **Asset overrides** — browse every file a package deploys (name, type, size) and replace one file to get a ready override package for that exact path.
 - **Reversible by design** — content-addressed backups deduplicate identical originals, and a safe unload path detects external edits, hands ownership to the winning package when mods overlap, and prunes orphaned blobs.
-- **Pre-deploy plan** — review every add, replace, conflict, dependency warning and exact byte total, including free space on both target and backup volumes, before a single destination byte is written.
+- **Pre-deploy plan** — review every add, replace, conflict, dependency warning and exact byte total, including declared patch writes, retained payloads and free space on both target and backup volumes, before a single destination byte is written.
 - **Advisory dependency checks** — manifest `requires`, `manager_version` and `game_version` declarations become warnings in the Library and plan. Nothing named in a manifest is installed, downloaded or executed.
 - **Typed configuration editor** — generates `bool`, `int`, `float`, `choice`, and `text` controls from `vmm-manifest.json`, plus custom key/value entries. Generated JSON merges into an existing config file: only declared and custom keys are updated, every other key is preserved, and a sync whose owned values are unchanged writes nothing. Existing configs are read only within a 4 MiB / 4,096-key / depth-32 bound; oversized, malformed or non-object files are replaced after the usual backup.
 - **Declared config patches** — a package can list `patches` entries for `.ini`, `.cfg`, `.json` and `.xml` files; only the declared keys change, comments and every other key survive, and unload restores the file through the normal backup chain. Targets are read within 4 MiB, XML never resolves a DTD or entity, and an unparseable file fails the install instead of being overwritten.
 - **Verify and repair** — compare every deployed file with the hash recorded at install, then re-extract just the missing or externally changed payload files from the package. Auditing is read-only; repairs are staged and moved into place, so an interrupted pass is safe to repeat.
 - **Optional hard-link deployment** — an opt-in setting can link same-volume payloads from a content-addressed payload cache instead of copying them, so a 40 GB pack costs one set of bytes. Every link failure, including a target on another volume or an existing destination file, falls back to an ordinary copy.
 - **Package replacement** — replace a library package with a newer archive from a file: its load-order position, enabled state, chosen variants and saved values are kept. A deployed package is updated in place: payloads whose bytes did not change are neither extracted nor rewritten, and the original pre-deployment backups carry over so an unload still restores the untouched game files. Files the new version drops are restored to their originals, and a failed import or deployment puts the previous package back.
-- **Restore from history** — deployment entries record the state they replaced. Select a *Deployed*, *Unloaded* or *Updated* entry in History and restore it: the package is redeployed from its library archive, or from the copy kept aside when a replacement retired it, until the log is cleared.
+- **Restore from history** — deployment entries record the state they replaced. Select a *Deployed*, *Unloaded* or *Updated* entry in History and restore it: the package is redeployed from its library archive, or from the copy kept aside when a replacement retired it. The log keeps the latest 500 entries, kept copies are capped at 4 GiB oldest-first, and **Clear log** removes them.
 - **Load order and conflict checks** — reorder enabled packages and inspect destination-path overlaps before deploying.
 - **Workspace profiles** — save and restore named snapshots of enabled packages and configuration values.
 - **`vmm://` install links** — an opt-in, per-user Windows handler opens `vmm://install?url=…` and pre-fills the same queued importer with the HTTPS link. Only validated HTTPS URLs are accepted; no system-wide file associations are changed.
@@ -167,7 +167,7 @@ dotnet test tests/ViModManager.Tests.csproj -c Release --nologo
 dotnet run --project src/ViModManager.csproj
 ```
 
-CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` folder and attaches them to each release tag, including `v0.3`. The committed `publish/` folder holds local reference copies; it is not the authoritative download source. Full instructions are in [BUILDING.md](BUILDING.md).
+CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` folder and attaches them to each release tag, including `v0.5`. The committed `publish/` folder holds local reference copies; it is not the authoritative download source. Full instructions are in [BUILDING.md](BUILDING.md).
 
 ---
 
@@ -178,7 +178,7 @@ CI stages exactly two standalone EXEs and `SHA256SUMS.txt` in a flat `publish/` 
 | [docs/PACKAGE_FORMAT.md](docs/PACKAGE_FORMAT.md) | `vmm-manifest.json` specification, value types, and path safety |
 | [docs/FORMATS.md](docs/FORMATS.md) | Which formats are read, which are opaque payloads, and why RPF9 needs more than a parser |
 | [BUILDING.md](BUILDING.md) | Building from source, running tests, and publishing the two release EXEs |
-| [RELEASE_NOTES.md](RELEASE_NOTES.md) | Release history, including `v0.4 · experimental` |
+| [RELEASE_NOTES.md](RELEASE_NOTES.md) | Release history, including `v0.5 · experimental` |
 | [DISCLAIMER.md](DISCLAIMER.md) | Independence notice, scope boundaries, user responsibility, and notice-and-takedown |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | Open-source libraries and license references included in builds |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines, IP hygiene, and licensing of contributions |
