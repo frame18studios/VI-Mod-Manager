@@ -84,7 +84,7 @@ public static class TextPatches
                     throw new PackageException($"The patch for {file} has an invalid key.");
                 }
 
-                if (pair.Value is not JsonValue || pair.Value is JsonObject || pair.Value is JsonArray)
+                if (pair.Value is not JsonValue)
                 {
                     throw new PackageException(
                         $"Patch value for '{key}' in {file} must be a string, number or boolean.");

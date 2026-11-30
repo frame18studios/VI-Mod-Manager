@@ -47,6 +47,14 @@ public sealed record ConflictNode(
     string WinnerName,
     bool IsOverridden);
 
+/// <summary>The deployment state immediately before a history-recorded action.</summary>
+public sealed record DeploymentSnapshot(
+    string ModId,
+    bool Installed,
+    string? Package,
+    string? Hash,
+    string? Archive);
+
 public sealed class ModManager
 {
     private static readonly JsonSerializerOptions ConfigJson = new() { WriteIndented = true };
@@ -66,6 +74,9 @@ public sealed class ModManager
 
     /// <summary>Where extracted payloads are cached when hard-link deployment is enabled.</summary>
     public string PayloadDir { get; }
+
+    /// <summary>Archives kept aside so a replaced package can still be restored from history.</summary>
+    public string HistoryDir { get; }
 
     /// <summary>
     /// Opt-in: link same-volume payloads from the content-addressed cache instead of copying them.
@@ -133,6 +144,7 @@ public sealed class ModManager
         Directory.CreateDirectory(ModsDir);
         Directory.CreateDirectory(BackupsDir);
         PayloadDir = Path.Combine(dataDir, "payload");
+        HistoryDir = Path.Combine(dataDir, "history");
 
         _journal = new DeploymentJournalStore(dataDir);
         AppLog.Configure(Path.Combine(dataDir, "logs"));
@@ -842,7 +854,8 @@ public sealed class ModManager
         ModRecord existing,
         string newPackagePath,
         string? targetDir = null,
-        PackageSource? source = null)
+        PackageSource? source = null,
+        bool recordHistory = true)
     {
         using var operation = EnterOperation();
         EnsureRecovered();
@@ -874,9 +887,12 @@ public sealed class ModManager
         }
 
         bool wasInstalled = existing.Installed;
+        bool incremental = wasInstalled
+            && existing.InstalledFiles.All(file => file.Kind != "shadowed");
         string root = targetDir is null ? "" : Path.GetFullPath(targetDir);
-        if (wasInstalled)
+        if (wasInstalled && !incremental)
         {
+            // Files owned by another package cannot be reused safely, so fall back to a clean swap.
             Uninstall(existing, root);
         }
 
@@ -884,7 +900,11 @@ public sealed class ModManager
         {
             if (wasInstalled)
             {
-                DeployForReplacement(replacement, root);
+                DeployForReplacement(replacement, root, incremental ? existing : null);
+                if (incremental)
+                {
+                    RemoveUnclaimedFiles(existing, root, replacement.InstalledFiles);
+                }
             }
         }
         catch
@@ -898,6 +918,13 @@ public sealed class ModManager
 
                 if (wasInstalled)
                 {
+                    if (incremental && existing.Installed)
+                    {
+                        // Rollback has already restored the originals, so unload tolerates that state
+                        // and a clean redeploy restores payloads, patches and config exactly.
+                        Uninstall(existing, root);
+                    }
+
                     DeployForReplacement(existing, root);
                 }
             }
@@ -913,25 +940,195 @@ public sealed class ModManager
             throw;
         }
 
-        // The old record is dropped only once the replacement is in place. Remove also saves the
-        // store, which is what persists the transferred settings on the replacement.
+        if (incremental)
+        {
+            // The old record only existed to supply the reused backups and its old-only files.
+            existing.Installed = false;
+            existing.InstalledFiles = new List<InstalledFile>();
+            existing.InstallId = null;
+            existing.LoadedAt = null;
+        }
+
+        // Keep the outgoing archive before the record is removed, so this entry can restore it.
+        string archived = wasInstalled
+            ? PreserveHistoryArchive(Path.Combine(ModsDir, existing.Package))
+            : "";
         Remove(existing);
         AppLog.Info($"Replaced '{existing.Name}' with '{replacement.Name}'.");
-        AddHistory("Updated", replacement.Name, $"replaced {existing.Name}");
+        if (recordHistory)
+        {
+            AddHistory(
+                "Updated",
+                replacement.Name,
+                $"replaced {existing.Name}",
+                new DeploymentSnapshot(
+                    replacement.Id,
+                    wasInstalled,
+                    existing.Package,
+                    existing.Sha256,
+                    archived));
+        }
+
         return replacement;
+    }
+
+    /// <summary>
+    /// Restores the deployment recorded by a history entry. A deploy entry returns the package to
+    /// "not loaded"; an unload or replacement entry redeploys the version the entry recorded, from
+    /// the library archive or the copy kept for it under the history folder.
+    /// </summary>
+    public int RestoreHistory(HistoryEntry entry, string targetDir)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+
+        if (!entry.CanRestore)
+        {
+            throw new InvalidOperationException("This entry does not record a restorable deployment.");
+        }
+
+        ModRecord mod = Get(entry.ModId)
+            ?? throw new InvalidOperationException(
+                "The package from this entry is no longer in the library.");
+        string root = Path.GetFullPath(targetDir);
+
+        if (!entry.PreviousInstalled)
+        {
+            if (mod.Installed)
+            {
+                Uninstall(mod, root);
+            }
+
+            AddHistory("Restored", mod.Name, "not loaded");
+            return 0;
+        }
+
+        string archive = PreviousArchivePath(entry)
+            ?? throw new PackageException(
+                "The previous package archive is no longer available. Re-import that version to restore it.");
+        if (string.Equals(mod.Sha256, entry.PreviousHash, StringComparison.OrdinalIgnoreCase)
+            && File.Exists(Path.Combine(ModsDir, mod.Package)))
+        {
+            if (mod.Installed)
+            {
+                Uninstall(mod, root);
+            }
+
+            int redeployed = Install(mod, root);
+            AddHistory("Restored", mod.Name, $"{redeployed} file(s)");
+            return redeployed;
+        }
+
+        ModRecord restored = ReplacePackage(mod, archive, targetDir, recordHistory: false);
+        AddHistory("Restored", restored.Name, $"{restored.InstalledFiles.Count} file(s)");
+        return restored.InstalledFiles.Count;
+    }
+
+    public Task<int> RestoreHistoryAsync(HistoryEntry entry, string targetDir) =>
+        Task.Run(() => RestoreHistory(entry, targetDir));
+
+    /// <summary>
+    /// Moves a package archive out of the library before the outgoing record is removed, so the
+    /// recorded history entry can redeploy it later.
+    /// </summary>
+    private string PreserveHistoryArchive(string archive)
+    {
+        if (!File.Exists(archive))
+        {
+            return "";
+        }
+
+        string name = Guid.NewGuid().ToString("N") + Path.GetExtension(archive);
+        try
+        {
+            Directory.CreateDirectory(HistoryDir);
+            File.Move(archive, Path.Combine(HistoryDir, name));
+            return name;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"The previous package archive could not be kept for restore: {exception.Message}");
+            return "";
+        }
+    }
+
+    private void TryDeleteHistoryArchive(string? archive)
+    {
+        if (string.IsNullOrWhiteSpace(archive))
+        {
+            return;
+        }
+
+        try
+        {
+            string path = Paths.ResolveWithin(HistoryDir, archive);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"A history archive could not be removed: {exception.Message}");
+        }
+    }
+
+    private string? PreviousArchivePath(HistoryEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(entry.PreviousArchive))
+        {
+            string kept = Paths.ResolveWithin(HistoryDir, entry.PreviousArchive);
+            if (File.Exists(kept))
+            {
+                return kept;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.PreviousPackage))
+        {
+            return null;
+        }
+
+        string package = Path.Combine(ModsDir, entry.PreviousPackage);
+        return File.Exists(package) ? package : null;
+    }
+
+    /// <summary>Removes files the previous version deployed that the replacement does not claim.</summary>
+    private void RemoveUnclaimedFiles(ModRecord previous, string root, IReadOnlyList<InstalledFile> claimed)
+    {
+        var destinations = claimed
+            .Select(file => file.Destination)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var steps = previous.InstalledFiles
+            .Where(file => !destinations.Contains(file.Destination))
+            .Select(CloneStep)
+            .ToList();
+        if (steps.Count == 0)
+        {
+            return;
+        }
+
+        var (_, failures) = RestoreUninstallSteps(steps, root, strict: true);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "The previous version's unused files could not be restored: " + string.Join(" ", failures));
+        }
+
+        PruneBackupBlobs();
     }
 
     /// <summary>
     /// Deploys a record that may be disabled, restoring the flag afterwards. A replacement keeps
     /// the previous enabled state, which must not prevent the deployment itself.
     /// </summary>
-    private void DeployForReplacement(ModRecord mod, string targetDir)
+    private void DeployForReplacement(ModRecord mod, string targetDir, ModRecord? reuse = null)
     {
         bool enabled = mod.Enabled;
         mod.Enabled = true;
         try
         {
-            Install(mod, targetDir);
+            Install(mod, targetDir, reuse);
         }
         finally
         {
@@ -1326,7 +1523,7 @@ public sealed class ModManager
     /// Install consumes this same plan, so the dialog and the execution path cannot drift. The UI
     /// may use the cached digest for a preview; the write path always requests a full hash.
     /// </summary>
-    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir)
+    public DeploymentPlan BuildPlan(ModRecord mod, string targetDir, string? ignoreOwnerId = null)
     {
         var plan = new DeploymentPlan();
 
@@ -1442,7 +1639,10 @@ public sealed class ModManager
         }
 
         var owners = SnapshotMods()
-            .Where(candidate => candidate.Id != mod.Id && candidate.Installed && candidate.Enabled)
+            .Where(candidate => candidate.Id != mod.Id
+                && candidate.Id != ignoreOwnerId
+                && candidate.Installed
+                && candidate.Enabled)
             .ToList();
 
         foreach (var file in files)
@@ -1636,7 +1836,7 @@ public sealed class ModManager
             blobs,
             DirectoryBytes(ModsDir),
             DirectoryBytes(BackupsDir),
-            Directory.Exists(PayloadDir) ? DirectoryBytes(PayloadDir) : 0);
+            DirectoryBytes(PayloadDir));
     }
 
     private static long DirectoryBytes(string directory)
@@ -1776,7 +1976,7 @@ public sealed class ModManager
             sources[file.Destination] = file.Source;
         }
 
-        var repaired = new List<string>();
+        int repaired = 0;
         using (var archive = Packages.OpenArchive(package))
         {
             var entries = EntryLookup(archive);
@@ -1804,7 +2004,7 @@ public sealed class ModManager
                     destination = Paths.ResolveWithin(root, file.Destination);
                     File.Move(temp, destination, true);
                     file.InstalledHash = hash;
-                    repaired.Add(file.Destination);
+                    repaired++;
                 }
                 finally
                 {
@@ -1813,7 +2013,7 @@ public sealed class ModManager
             }
         }
 
-        if (repaired.Count == 0)
+        if (repaired == 0)
         {
             return 0;
         }
@@ -1830,9 +2030,9 @@ public sealed class ModManager
             throw new InvalidOperationException(RecoveryWarning, exception);
         }
 
-        AppLog.Info($"Repaired {repaired.Count} file(s) for '{mod.Name}'.");
-        AddHistory("Repaired", mod.Name, $"{repaired.Count} file(s) re-extracted");
-        return repaired.Count;
+        AppLog.Info($"Repaired {repaired} file(s) for '{mod.Name}'.");
+        AddHistory("Repaired", mod.Name, $"{repaired} file(s) re-extracted");
+        return repaired;
     }
 
     /// <summary>
@@ -1841,42 +2041,53 @@ public sealed class ModManager
     /// </summary>
     private bool TryLinkPayload(string staged, string hash, string destination)
     {
-        if (!UseTargetHardLinks || hash.Length < 3 || !PayloadLinks.PlatformSupported)
+        if (!UseTargetHardLinks || !PayloadLinks.TryCreate(staged, destination))
         {
             return false;
         }
 
-        if (!PayloadLinks.TryCreate(staged, destination))
+        // The destination link keeps the bytes alive, so the staged name is disposable whether or
+        // not the cache accepted a second name for them.
+        PromoteToPayloadCache(staged, hash);
+        TryDelete(staged);
+        return true;
+    }
+
+    /// <summary>
+    /// Gives a linked payload a second name in the content-addressed cache, so a later install of
+    /// the same bytes links instead of extracting again. Best effort: a cache on another volume,
+    /// or without permission, simply leaves this install unchanged.
+    /// </summary>
+    private void PromoteToPayloadCache(string staged, string hash)
+    {
+        if (hash.Length < 3)
         {
-            return false;
+            return;
         }
 
-        // The link now keeps the bytes alive. Promoting the staged name into the cache is a rename
-        // on the same volume, so the destination link keeps working; if the cache lives elsewhere,
-        // the link simply stays the only copy and the next install rebuilds the cache entry.
         try
         {
             string blob = Paths.ResolveWithin(PayloadDir, $"{hash[..2]}/{hash}");
             Directory.CreateDirectory(Path.GetDirectoryName(blob)!);
             if (File.Exists(blob) && new FileInfo(blob).Length == new FileInfo(staged).Length)
             {
-                TryDelete(staged);
+                return;
             }
-            else
-            {
-                File.Move(staged, blob, true);
-            }
+
+            File.Move(staged, blob, true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            AppLog.Warn($"Payload cache promotion was skipped for {destination}: {exception.Message}");
-            TryDelete(staged);
+            AppLog.Warn($"Payload cache promotion was skipped for {staged}: {exception.Message}");
         }
-
-        return true;
     }
 
-    public int Install(ModRecord mod, string targetDir)
+    /// <summary>
+    /// Deploys a package. When <paramref name="reuse"/> is a currently deployed package, payloads
+    /// whose archive entry and deployed bytes are unchanged are kept, including their original
+    /// backups, so an update only rewrites what actually changed.
+    /// </summary>
+    public int Install(ModRecord mod, string targetDir, ModRecord? reuse = null)
     {
         using var operation = EnterOperation();
         EnsureRecovered();
@@ -1911,7 +2122,7 @@ public sealed class ModManager
 
         // The plan is the single preflight gate. It re-checks every condition above plus package
         // integrity, missing sources, path safety and free space before anything is written.
-        DeploymentPlan plan = BuildPlan(mod, root);
+        DeploymentPlan plan = BuildPlan(mod, root, reuse?.Id);
         if (plan.IntegrityError is not null)
         {
             throw new InvalidOperationException(plan.IntegrityError);
@@ -1921,6 +2132,16 @@ public sealed class ModManager
         {
             throw new PackageException(string.Join(" ", plan.Blockers));
         }
+
+        bool incremental = reuse is not null
+            && reuse.Installed
+            && reuse.InstalledFiles.All(file => file.Kind != "shadowed");
+        var previousFiles = incremental
+            ? reuse!.InstalledFiles
+                .GroupBy(file => file.Destination, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, InstalledFile>(StringComparer.OrdinalIgnoreCase);
+        var reused = new List<InstalledFile>();
 
         string package = Path.Combine(ModsDir, mod.Package);
 
@@ -1965,10 +2186,35 @@ public sealed class ModManager
                     var entry = entries[file.Source];
                     string destination = Paths.ResolveWithin(root, file.Destination);
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    previousFiles.TryGetValue(file.Destination, out InstalledFile? previous);
+
+                    // Reuse only when the archive entry and the bytes on disk are both unchanged.
+                    // Nothing is extracted, backed up or written for these files.
+                    if (previous is not null
+                        && previous.SourceSize == entry.Length
+                        && previous.SourceCrc == entry.Crc32
+                        && previous.InstalledHash.Length > 0
+                        && File.Exists(destination)
+                        && new FileInfo(destination).Length == entry.Length
+                        && string.Equals(
+                            Hashing.Sha256File(destination),
+                            previous.InstalledHash,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        reused.Add(CloneStep(previous));
+                        continue;
+                    }
 
                     string? backup = null;
                     string? backupHash = null;
-                    if (File.Exists(destination))
+                    if (previous is not null)
+                    {
+                        // The previous deployment already recorded the original baseline. Backing
+                        // up the old payload would make an unload restore the old version instead.
+                        backup = previous.Backup;
+                        backupHash = previous.BackupHash;
+                    }
+                    else if (File.Exists(destination))
                     {
                         string stagedBackup = Paths.ResolveWithin(backupRoot, file.Destination);
                         Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
@@ -1987,6 +2233,8 @@ public sealed class ModManager
                         Destination = file.Destination,
                         Backup = backup,
                         BackupHash = backupHash,
+                        SourceSize = entry.Length,
+                        SourceCrc = entry.Crc32,
                     };
                     installed.Add(record);
                     journal.Steps.Add(record);
@@ -2018,7 +2266,7 @@ public sealed class ModManager
             {
                 foreach (var patch in TextPatches.Parse(manifest))
                 {
-                    WritePatch(mod, patch, root, backupRoot, installed, journal);
+                    WritePatch(mod, patch, root, backupRoot, installed, journal, previousFiles);
                 }
 
                 WriteConfig(
@@ -2028,7 +2276,8 @@ public sealed class ModManager
                     backupRoot,
                     backupExisting: true,
                     transaction: installed,
-                    journal: journal);
+                    journal: journal,
+                    previous: previousFiles);
             }
 
             journal.Phase = DeploymentJournal.CommitPhase;
@@ -2050,7 +2299,7 @@ public sealed class ModManager
         }
 
         mod.Installed = true;
-        mod.InstalledFiles = installed;
+        mod.InstalledFiles = installed.Concat(reused).ToList();
         mod.InstallId = installId;
         mod.LoadedAt = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         try
@@ -2066,9 +2315,18 @@ public sealed class ModManager
         }
 
         _journal.Delete();
-        AppLog.Info($"Deploy complete for '{mod.Name}': {installed.Count} file(s).");
-        AddHistory("Deployed", mod.Name, $"{installed.Count} file(s)");
-        return installed.Count;
+        AppLog.Info(
+            $"Deploy complete for '{mod.Name}': {installed.Count} written, {reused.Count} unchanged.");
+        if (reuse is null)
+        {
+            AddHistory(
+                "Deployed",
+                mod.Name,
+                $"{installed.Count} file(s)",
+                new DeploymentSnapshot(mod.Id, false, null, null, null));
+        }
+
+        return mod.InstalledFiles.Count;
     }
 
     private static void VerifyPackageIntegrity(ModRecord mod, string package)
@@ -2546,7 +2804,11 @@ public sealed class ModManager
         _journal.Delete();
         PruneBackupBlobs();
         AppLog.Info($"Unload complete for '{mod.Name}': {restored} original file(s) restored.");
-        AddHistory("Unloaded", mod.Name, $"{restored} original file(s) restored");
+        AddHistory(
+            "Unloaded",
+            mod.Name,
+            $"{restored} original file(s) restored",
+            new DeploymentSnapshot(mod.Id, true, mod.Package, mod.Sha256, null));
         return restored;
     }
 
@@ -2556,6 +2818,8 @@ public sealed class ModManager
         Backup = file.Backup,
         BackupHash = file.BackupHash,
         InstalledHash = file.InstalledHash,
+        SourceSize = file.SourceSize,
+        SourceCrc = file.SourceCrc,
         Kind = file.Kind,
     };
 
@@ -2880,10 +3144,13 @@ public sealed class ModManager
         string targetDir,
         string backupRoot,
         List<InstalledFile> transaction,
-        DeploymentJournal journal)
+        DeploymentJournal journal,
+        IReadOnlyDictionary<string, InstalledFile>? previous = null)
     {
         string safeRelative = Paths.SafeRelative(patch.File);
         string destination = Paths.ResolveWithin(targetDir, safeRelative);
+        InstalledFile? prior = null;
+        previous?.TryGetValue(safeRelative, out prior);
 
         string? existingText = null;
         if (File.Exists(destination))
@@ -2904,7 +3171,12 @@ public sealed class ModManager
 
         string? backup = null;
         string? backupHash = null;
-        if (File.Exists(destination))
+        if (prior is not null)
+        {
+            backup = prior.Backup;
+            backupHash = prior.BackupHash;
+        }
+        else if (File.Exists(destination))
         {
             string stagedBackup = Paths.ResolveWithin(backupRoot, safeRelative);
             Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
@@ -2950,7 +3222,8 @@ public sealed class ModManager
         bool snapshotExisting = false,
         List<InstalledFile>? transaction = null,
         DeploymentJournal? journal = null,
-        InstalledFile? existing = null)
+        InstalledFile? existing = null,
+        IReadOnlyDictionary<string, InstalledFile>? previous = null)
     {
         string? relative = ModConfig.ConfigDestination(manifest);
         if (relative is null)
@@ -2962,9 +3235,14 @@ public sealed class ModManager
         string destination = Paths.ResolveWithin(targetDir, safeRelative);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
 
+        if (existing is null && previous?.GetValueOrDefault(safeRelative) is { Kind: "config" } prior)
+        {
+            existing = prior;
+        }
+
         string? backup = null;
         string? backupHash = null;
-        if (backupExisting && File.Exists(destination))
+        if (backupExisting && existing is null && File.Exists(destination))
         {
             string stagedBackup = Paths.ResolveWithin(backupRoot, safeRelative);
             Directory.CreateDirectory(Path.GetDirectoryName(stagedBackup)!);
@@ -3364,21 +3642,47 @@ public sealed class ModManager
         using var operation = EnterOperation();
         History.Current.Entries.Clear();
         History.Save();
+
+        try
+        {
+            if (Directory.Exists(HistoryDir))
+            {
+                Directory.Delete(HistoryDir, true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Warn($"History archives could not be removed: {exception.Message}");
+        }
     }
 
     // ------------------------------------------------------------------ history
-    private void AddHistory(string action, string mod, string detail = "")
+    private void AddHistory(string action, string mod, string detail = "") =>
+        AddHistory(action, mod, detail, null);
+
+    private void AddHistory(string action, string mod, string detail, DeploymentSnapshot? previous)
     {
         var entries = History.Current.Entries;
         entries.Insert(0, new HistoryEntry
         {
+            Id = Guid.NewGuid().ToString("N"),
             Time = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
             Action = action,
             Mod = mod,
             Detail = detail,
+            ModId = previous?.ModId ?? "",
+            PreviousInstalled = previous?.Installed ?? false,
+            PreviousPackage = previous?.Package,
+            PreviousHash = previous?.Hash,
+            PreviousArchive = previous?.Archive,
         });
         if (entries.Count > 500)
         {
+            foreach (HistoryEntry dropped in entries.Skip(500))
+            {
+                TryDeleteHistoryArchive(dropped.PreviousArchive);
+            }
+
             entries.RemoveRange(500, entries.Count - 500);
         }
 

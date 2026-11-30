@@ -16,11 +16,6 @@ public static class PayloadLinks
     /// <summary>Creates <paramref name="linkPath"/> as a hard link to an existing file.</summary>
     public static bool TryCreate(string existingPath, string linkPath)
     {
-        if (!PlatformSupported || !File.Exists(existingPath) || File.Exists(linkPath))
-        {
-            return false;
-        }
-
         try
         {
             return CreateHardLink(linkPath, existingPath, IntPtr.Zero);

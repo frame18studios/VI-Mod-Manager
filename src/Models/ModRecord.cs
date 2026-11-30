@@ -81,6 +81,14 @@ public sealed class InstalledFile
     public string? TransactionBackupHash { get; set; }
 
     public string InstalledHash { get; set; } = "";
+
+    /// <summary>
+    /// Uncompressed size and CRC-32 of the archive entry that produced this file. A replacement
+    /// whose entry matches both can keep the deployed bytes instead of extracting them again.
+    /// </summary>
+    public long SourceSize { get; set; }
+    public uint SourceCrc { get; set; }
+
     public string Kind { get; set; } = "file";
 }
 

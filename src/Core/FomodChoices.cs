@@ -261,18 +261,13 @@ public static class FomodChoices
                      .Where(group => group.GroupKey.Length > 0)
                      .GroupBy(group => group.GroupKey, StringComparer.OrdinalIgnoreCase))
         {
-            int chosen = bucket.Count();
             string selection = bucket.First().Selection;
-            if (chosen > 1 && selection.Equals("SelectExactlyOne", StringComparison.OrdinalIgnoreCase))
+            bool singleChoice = selection.Equals("SelectExactlyOne", StringComparison.OrdinalIgnoreCase)
+                || selection.Equals("SelectAtMostOne", StringComparison.OrdinalIgnoreCase);
+            if (singleChoice && bucket.Count() > 1)
             {
                 throw new PackageException(
-                    $"The FOMOD group '{bucket.First().Label}' allows exactly one option; {chosen} are selected.");
-            }
-
-            if (chosen > 1 && selection.Equals("SelectAtMostOne", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new PackageException(
-                    $"The FOMOD group '{bucket.First().Label}' allows at most one option; {chosen} are selected.");
+                    $"The FOMOD group '{bucket.First().Label}' allows one option; more are selected.");
             }
         }
 
@@ -329,7 +324,6 @@ public static class FomodChoices
         }
 
         bool any = dependencyType.Equals("Or", StringComparison.OrdinalIgnoreCase);
-        int satisfied = 0;
         foreach (FomodFileDependency dependency in dependencies)
         {
             string normalized = NormalizeSource(dependency.File);
@@ -337,23 +331,14 @@ public static class FomodChoices
                 string.Equals(entry.Key, normalized, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(NormalizeSource(entry.Raw), normalized, StringComparison.OrdinalIgnoreCase));
             bool met = dependency.Active == exists;
-            if (any && met)
+            if (met == any)
             {
-                return true;
-            }
-
-            if (!any && !met)
-            {
-                return false;
-            }
-
-            if (met)
-            {
-                satisfied++;
+                // An Or rule stops at the first satisfied requirement; an And rule at the first miss.
+                return any;
             }
         }
 
-        return any ? satisfied > 0 : true;
+        return !any;
     }
 
     /// <summary>Marks every resolved source as FOMOD-owned so it is never auto-deployed as base.</summary>
