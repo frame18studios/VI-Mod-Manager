@@ -21,7 +21,7 @@ v0.4 is published. Previous published release: [v0.3](https://github.com/frame18
 
 Verification: `dotnet build ViModManager.slnx -v q --nologo` — 0 warnings, 0 errors; `dotnet test ViModManager.slnx -c Release -v q --nologo` — 189/189 passed. Local reference EXEs report `0.4`.
 
-# VI Mod Manager — v0.3
+# VI Mod Manager — v0.3 Experimental
 
 Published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.3). Previous release: [v0.2](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.2).
 
