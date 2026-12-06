@@ -128,7 +128,7 @@ public sealed class EcosystemIntegrationTests : IDisposable
         ModpackBundles.Write(path, document);
 
         ModpackDocument loaded = ModpackBundles.Read(path);
-        Assert.Equal(1, loaded.Version);
+        Assert.Equal(ModpackBundles.CurrentVersion, loaded.Version);
         Assert.Equal("Shared", loaded.Name);
         Assert.Equal("Current setup", loaded.ProfileName);
         Assert.False(loaded.ContainsPackageFiles);

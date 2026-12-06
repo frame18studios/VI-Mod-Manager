@@ -24,11 +24,73 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: Validate app and tag versions
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content 'src/ViModManager.csproj' -Raw
+          $projectVersion = [string]$project.Project.PropertyGroup.Version
+          $fileVersion = [string]$project.Project.PropertyGroup.FileVersion
+          $assemblyVersion = [string]$project.Project.PropertyGroup.AssemblyVersion
+          $appInfo = Get-Content 'src/AppInfo.cs' -Raw
+
+          function Read-Constant([string]$name) {
+            $pattern = 'public const string ' + [regex]::Escape($name) + ' = "([^"]+)"'
+            $match = [regex]::Match($appInfo, $pattern)
+            if (-not $match.Success) { throw "Could not read AppInfo.$name." }
+            return $match.Groups[1].Value
+          }
+
+          $appVersion = Read-Constant 'Version'
+          $displayVersion = Read-Constant 'DisplayVersion'
+          $channel = Read-Constant 'Channel'
+
+          if ([string]::IsNullOrWhiteSpace($projectVersion)) { throw 'Project Version is missing.' }
+          if ($projectVersion -ne $appVersion) { throw "AppInfo.Version ($appVersion) does not match project Version ($projectVersion)." }
+          if ($projectVersion -ne $fileVersion -or $projectVersion -ne $assemblyVersion) {
+            throw 'Project Version, FileVersion, and AssemblyVersion must match.'
+          }
+          if ($displayVersion -ne "v$projectVersion") { throw "AppInfo.DisplayVersion ($displayVersion) does not match v$projectVersion." }
+
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tagVersion = $env:GITHUB_REF_NAME.Substring(1)
+            if ($tagVersion -ne $projectVersion) { throw "Release tag v$tagVersion does not match app version $projectVersion." }
+
+            $notes = Get-Content 'RELEASE_NOTES.md' -Raw
+            $heading = '(?m)^# VI Mod Manager\s+—\s+v' + [regex]::Escape($tagVersion) + '(?:\s|$)'
+            if ($notes -notmatch $heading) { throw "RELEASE_NOTES.md has no heading for v$tagVersion." }
+
+            if ($tagVersion -eq '1.0' -and $channel -ne 'stable') {
+              throw 'A v1.0 tag requires AppInfo.Channel to be stable.'
+            }
+          }
+
       - name: Restore
         run: dotnet restore ViModManager.slnx
 
       - name: Test core engine and example package
-        run: dotnet test tests/ViModManager.Tests.csproj -c Release --nologo
+        shell: pwsh
+        run: |
+          $output = dotnet test tests/ViModManager.Tests.csproj -c Release --nologo 2>&1
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $summary = $output | Select-String -Pattern 'Failed:\s+(\d+), Passed:\s+(\d+)' | Select-Object -Last 1
+          if (-not $summary) { throw 'Could not read the test totals.' }
+          $failed = [int]$summary.Matches[0].Groups[1].Value
+          $passed = [int]$summary.Matches[0].Groups[2].Value
+          "VIMM_TEST_FAILED=$failed" | Out-File $env:GITHUB_ENV -Append
+          "VIMM_TEST_TOTAL=$($failed + $passed)" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Enforce release checklist
+        shell: pwsh
+        run: |
+          dotnet src/bin/Release/net10.0/ViModManager.dll release-check --repo . --build-ok --tests-ok `
+            --tests-total $env:VIMM_TEST_TOTAL --tests-failed $env:VIMM_TEST_FAILED `
+            --out "$env:RUNNER_TEMP/release-checklist.md"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build native ASI loader
+        shell: pwsh
+        run: ./native/build.ps1
 
       - name: Publish compact framework-dependent EXE
         run: >

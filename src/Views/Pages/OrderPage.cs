@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -113,7 +114,8 @@ public partial class MainWindow
     {
         Ui.Clear(_conflictPanel);
         var nodes = _viewModel.ConflictTree();
-        if (nodes.Count == 0)
+        var patchNodes = _viewModel.PatchConflicts();
+        if (nodes.Count == 0 && patchNodes.Count == 0)
         {
             _conflictPanel.Children.Add(Ui.Muted("No overlaps."));
             return;
@@ -153,12 +155,77 @@ public partial class MainWindow
                 }, "ghost chip")));
             }
 
+            choices.Children.Add(Spaced(Ui.Btn("Explain",
+                () => _ = ShowConflictExplanationAsync(node), "ghost chip",
+                "Show who writes which keys and where they disagree")));
             _conflictPanel.Children.Add(choices);
         }
 
-        if (nodes.Count > 25)
+                if (nodes.Count > 25)
         {
             _conflictPanel.Children.Add(Ui.Muted($"+{nodes.Count - 25} more overlaps.", true, 11));
         }
+
+        if (patchNodes.Count > 0)
+        {
+            _conflictPanel.Children.Add(Ui.Muted(
+                "Patched files (no shared file, but both packages set keys):", true, 11));
+        }
+
+        foreach (var patchNode in patchNodes.Take(15))
+        {
+            var row = Ui.HStack(10);
+            row.Children.Add(Ui.Badge("Patch", "warn"));
+            row.Children.Add(Ui.Mono($"{patchNode.Destination}  →  {patchNode.WinnerName}", true));
+            row.Children.Add(Ui.Btn("Explain",
+                () => _ = ShowPatchExplanationAsync(patchNode), "ghost chip",
+                "Show which keys clash"));
+            _conflictPanel.Children.Add(row);
+        }
+    }
+
+    private async Task ShowConflictExplanationAsync(ConflictNode node)
+    {
+        try
+        {
+            ConflictExplanation explanation = await Task.Run(() => _viewModel.ExplainConflict(node));
+            await Dialogs.Info(this, "Conflict explanation", FormatExplanation(explanation));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Conflict", exception.Message);
+        }
+    }
+
+    private async Task ShowPatchExplanationAsync(PatchConflictNode node)
+    {
+        try
+        {
+            ConflictExplanation explanation = await Task.Run(() => _viewModel.ExplainPatchConflict(node));
+            await Dialogs.Info(this, "Patch conflict explanation", FormatExplanation(explanation));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Conflict", exception.Message);
+        }
+    }
+
+    private static string FormatExplanation(ConflictExplanation explanation)
+    {
+        var lines = new List<string>
+        {
+            explanation.Destination + "  ->  " + explanation.Winner,
+        };
+        lines.AddRange(explanation.Claimants.Select(claimant => "  " + claimant));
+        if (explanation.KeyConflicts.Count == 0)
+        {
+            lines.Add("  No declared key is written with different values by two packages.");
+        }
+        else
+        {
+            lines.AddRange(explanation.KeyConflicts.Select(conflict => "  KEY CONFLICT  " + conflict));
+        }
+
+        return string.Join("\n", lines);
     }
 }

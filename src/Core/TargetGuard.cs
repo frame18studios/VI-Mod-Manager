@@ -15,7 +15,34 @@ public sealed record TargetGuardResult(bool Allowed, string Message, IReadOnlyLi
 /// </summary>
 public static class TargetGuard
 {
-    public static TargetGuardResult Check(string targetDir, IEnumerable<string>? runningProcessPaths = null)
+    public static TargetGuardResult Check(string targetDir, IEnumerable<string>? runningProcessPaths = null) =>
+        Check(targetDir, runningProcessPaths, Array.Empty<string>());
+
+    /// <summary>
+    /// Cheap folder check for page refresh: exists and writable, but does not enumerate processes.
+    /// The full check runs before any destructive operation and on an explicit Rescan.
+    /// </summary>
+    public static TargetGuardResult CheckFolder(string targetDir) =>
+        CheckCore(targetDir, runningProcessPaths: null, extraProcessNames: null,
+            checkProcesses: false, probeWritable: false);
+
+    /// <summary>
+    /// As <see cref="Check(string, IEnumerable{string}?)"/>, but also refuses when any process whose
+    /// file name is in <paramref name="extraProcessNames"/> is running anywhere (for example the
+    /// game or compatibility layer, even if its image is not inside the folder).
+    /// </summary>
+    public static TargetGuardResult Check(
+        string targetDir,
+        IEnumerable<string>? runningProcessPaths,
+        IEnumerable<string> extraProcessNames) =>
+        CheckCore(targetDir, runningProcessPaths, extraProcessNames, checkProcesses: true);
+
+    private static TargetGuardResult CheckCore(
+        string targetDir,
+        IEnumerable<string>? runningProcessPaths,
+        IEnumerable<string>? extraProcessNames,
+        bool checkProcesses,
+        bool probeWritable = true)
     {
         if (string.IsNullOrWhiteSpace(targetDir))
         {
@@ -37,61 +64,105 @@ public static class TargetGuard
             return Deny("The target folder does not exist. Choose it again before deploying.");
         }
 
-        if (!ProbeWritable(root))
+        if (probeWritable && !ProbeWritable(root))
         {
             return Deny("The target folder is read-only or protected. Choose a folder you can write to.");
         }
 
         var blocking = new List<string>();
-        if (runningProcessPaths is null)
+        if (checkProcesses)
         {
-            foreach (Process process in Processes())
+            if (runningProcessPaths is null)
             {
-                try
+                foreach (Process process in Processes())
                 {
-                    // 32-bit vs 64-bit module access and exited processes are simply skipped.
-                    string? path = process.MainModule?.FileName;
+                    try
+                    {
+                        // 32-bit vs 64-bit module access and exited processes are simply skipped.
+                        string? path = process.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(path) && IsWithin(root, path))
+                        {
+                            blocking.Add(NameOf(path));
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Enumeration is observational; never terminate or signal a process.
+                    }
+                    finally
+                    {
+                        DisposeQuietly(process);
+                    }
+                }
+            }
+            else
+            {
+                foreach (string? path in runningProcessPaths)
+                {
                     if (!string.IsNullOrWhiteSpace(path) && IsWithin(root, path))
                     {
                         blocking.Add(NameOf(path));
                     }
                 }
-                catch (Exception)
-                {
-                    // Enumeration is observational; never terminate or signal a process.
-                }
-                finally
+            }
+
+            var wanted = new HashSet<string>(
+                (extraProcessNames ?? Array.Empty<string>())
+                    .Where(name => !string.IsNullOrWhiteSpace(name))
+                    .Select(name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name : name + ".exe"),
+                StringComparer.OrdinalIgnoreCase);
+            if (wanted.Count > 0)
+            {
+                foreach (Process process in Processes())
                 {
                     try
                     {
-                        process.Dispose();
+                        string? name = process.ProcessName;
+                        if (!string.IsNullOrWhiteSpace(name) && wanted.Contains(name + ".exe"))
+                        {
+                            blocking.Add(name + ".exe");
+                        }
                     }
                     catch (Exception)
                     {
-                        // Best-effort cleanup of the snapshot handle.
+                        // Enumeration is observational; never terminate or signal a process.
                     }
-                }
-            }
-        }
-        else
-        {
-            foreach (string? path in runningProcessPaths)
-            {
-                if (!string.IsNullOrWhiteSpace(path) && IsWithin(root, path))
-                {
-                    blocking.Add(NameOf(path));
+                    finally
+                    {
+                        DisposeQuietly(process);
+                    }
                 }
             }
         }
 
+        blocking = blocking
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         if (blocking.Count == 0)
         {
-            return new TargetGuardResult(true, "Target folder is ready for deployment.", Array.Empty<string>());
+            return new TargetGuardResult(
+                true,
+                probeWritable ? "Target folder is ready for deployment." : "Target folder found.",
+                Array.Empty<string>());
         }
 
         string message = string.Join("\n", blocking.Select(name =>
             $"Close {name} before deploying — it is running from the target folder."));
         return new TargetGuardResult(false, message, blocking);
+    }
+
+    private static void DisposeQuietly(Process process)
+    {
+        try
+        {
+            process.Dispose();
+        }
+        catch (Exception)
+        {
+            // Best-effort cleanup of the snapshot handle.
+        }
     }
 
     private static IReadOnlyList<Process> Processes()

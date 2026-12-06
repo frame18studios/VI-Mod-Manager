@@ -1,11 +1,19 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace ViModManager.Core;
 
-/// <summary>A small atomic JSON document store, mirroring the behaviour of the original app.</summary>
+/// <summary>
+/// A small atomic JSON document store. New documents are written inside the versioned
+/// <see cref="DataSchema"/> envelope; unversioned v0.3-v0.5 documents are read as schema 0 and
+/// migrated by the next normal save. A newer document is never rewritten or quarantined.
+/// </summary>
 public sealed class JsonStore<T> where T : class, new()
 {
     private static readonly JsonSerializerOptions Options = new()
@@ -18,7 +26,13 @@ public sealed class JsonStore<T> where T : class, new()
         AllowTrailingCommas = true,
     };
 
+    private static readonly HashSet<string> KnownProperties = typeof(T)
+        .GetProperties(BindingFlags.Instance | BindingFlags.Public)
+        .Select(property => JsonNamingPolicy.CamelCase.ConvertName(property.Name))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly object _gate = new();
+    private Dictionary<string, JsonElement> _unknownProperties = new(StringComparer.OrdinalIgnoreCase);
 
     public string FilePath { get; }
     public T Current { get; private set; }
@@ -34,24 +48,67 @@ public sealed class JsonStore<T> where T : class, new()
     {
         try
         {
-            if (!File.Exists(FilePath))
+            DataSchemaReadResult schema = DataSchema.Read(FilePath);
+            switch (schema.Status)
             {
-                var fresh = new T();
-                Write(fresh);
-                return fresh;
+                case DataSchemaStatus.Missing:
+                {
+                    var fresh = new T();
+                    Write(fresh);
+                    return fresh;
+                }
+                case DataSchemaStatus.Newer:
+                    throw new UnsupportedDataSchemaException(
+                        FilePath,
+                        schema.Version,
+                        "This data file was created by a newer VI Mod Manager build and was not changed. Open it with that build or choose a different data root.");
+                case DataSchemaStatus.Invalid:
+                    throw new DataSchemaException(
+                        FilePath,
+                        "This data file has an invalid schema marker and was not changed: " + schema.Error);
+                case DataSchemaStatus.Unreadable:
+                    throw new JsonException(schema.Error ?? "The data file is unreadable.");
+                case DataSchemaStatus.Legacy:
+                case DataSchemaStatus.Current:
+                    break;
+                default:
+                    throw new JsonException("The data file has an unknown schema state.");
             }
 
-            using var stream = File.OpenRead(FilePath);
-            return JsonSerializer.Deserialize<T>(stream, Options) ?? new T();
+            JsonElement data = schema.Data
+                ?? throw new JsonException("The data file contains no object.");
+
+            // Stepwise migration (0 -> 1). Unknown fields are preserved; nothing is rewritten until
+            // a normal save.
+            JsonElement migrated = DataSchema.Migrate(data, schema.Version, DataSchema.CurrentVersion, FilePath);
+
+            T value = migrated.Deserialize<T>(Options) ?? new T();
+            _unknownProperties = ReadUnknownProperties(migrated);
+            return value;
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
         {
-            // Never silently destroy user data: park the damaged document and start clean.
+            // Never silently destroy user data: park the damaged document and start clean. Newer,
+            // invalid-schema and unreadable-version cases are handled above and never reach this.
             Quarantine();
             var fresh = new T();
             Write(fresh);
             return fresh;
         }
+    }
+
+    private static Dictionary<string, JsonElement> ReadUnknownProperties(JsonElement data)
+    {
+        var unknown = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonProperty property in data.EnumerateObject())
+        {
+            if (!KnownProperties.Contains(property.Name))
+            {
+                unknown[property.Name] = property.Value.Clone();
+            }
+        }
+
+        return unknown;
     }
 
     private void Quarantine()
@@ -81,6 +138,17 @@ public sealed class JsonStore<T> where T : class, new()
 
     private void Write(T value)
     {
+        JsonObject data = JsonSerializer.SerializeToNode(value, Options) as JsonObject
+            ?? throw new JsonException("The data document must serialize to a JSON object.");
+        foreach (var (name, unknownValue) in _unknownProperties)
+        {
+            if (!data.ContainsKey(name))
+            {
+                data[name] = JsonNode.Parse(unknownValue.GetRawText());
+            }
+        }
+
+        JsonObject envelope = DataSchema.CreateEnvelope(data);
         string temp = Path.Combine(
             Path.GetDirectoryName(FilePath)!,
             $".{Path.GetFileName(FilePath)}-{Guid.NewGuid():N}.tmp");
@@ -88,7 +156,7 @@ public sealed class JsonStore<T> where T : class, new()
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, value, Options);
+                JsonSerializer.Serialize(stream, envelope, Options);
                 stream.Flush(true);
             }
 
@@ -119,6 +187,17 @@ public sealed class JsonStore<T> where T : class, new()
     {
         lock (_gate)
         {
+            Write(Current);
+        }
+    }
+
+    /// <summary>Replaces the in-memory document and persists it atomically (used by undo).</summary>
+    public void Restore(T value)
+    {
+        lock (_gate)
+        {
+            Current = value;
+            _unknownProperties = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             Write(Current);
         }
     }

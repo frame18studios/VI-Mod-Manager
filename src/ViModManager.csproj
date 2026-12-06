@@ -8,11 +8,11 @@
     <AssemblyName>ViModManager</AssemblyName>
     <RootNamespace>ViModManager</RootNamespace>
     <Product>VI Mod Manager</Product>
-    <Version>0.5</Version>
-    <FileVersion>0.5</FileVersion>
-    <AssemblyVersion>0.5</AssemblyVersion>
+    <Version>1.0</Version>
+    <FileVersion>1.0</FileVersion>
+    <AssemblyVersion>1.0</AssemblyVersion>
 
-    <Description>GTA VI mod manager with a local package library and reversible mod deployment.</Description>
+    <Description>Local package manager with reversible file deployment.</Description>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationIcon>Assets/vimm-icon.ico</ApplicationIcon>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
@@ -33,6 +33,8 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+    <!-- Built by native/build.ps1; the manager installs this exact binary as the host alias. -->
+    <EmbeddedResource Include="Loader\VIMM.dll" LogicalName="ViModManager.Loader.VIMM.dll" />
   </ItemGroup>
 
   <ItemGroup>

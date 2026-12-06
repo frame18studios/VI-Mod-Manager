@@ -20,7 +20,7 @@ public partial class MainWindow
         var root = Ui.VStack(18);
 
         var (card, body) = SectionCard("Create snapshot");
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
         _profileName = Ui.Field("Profile name (e.g. Default, Minimal, Testing)");
         row.Children.Add(_profileName);
         var save = Ui.BusyBtn("Save profile", SaveProfileAsync, "primary");
@@ -30,6 +30,11 @@ public partial class MainWindow
         var import = Ui.BusyBtn("Import .vmmpack", ImportModpackAsync, "soft");
         Grid.SetColumn(import, 2);
         row.Children.Add(import);
+        var offline = Ui.BusyBtn("Offline collection", ImportOfflineCollectionAsync, "ghost",
+            "Match a .vmmpack against package zips you already have");
+        offline.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(offline, 3);
+        row.Children.Add(offline);
         body.Children.Add(row);
         body.Children.Add(Ui.Muted(
             "Modpacks share load order, variables and saved download links only — no package files or game assets.",
@@ -56,7 +61,7 @@ public partial class MainWindow
 
         foreach (var profile in profiles)
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto,Auto") };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto,Auto,Auto") };
             var marker = Ui.AccentMark();
             marker.VerticalAlignment = VerticalAlignment.Center;
             marker.Margin = new Thickness(0, 0, 14, 0);
@@ -70,23 +75,30 @@ public partial class MainWindow
                 false, 11.5));
             grid.Children.Add(info);
 
-            var apply = Ui.BusyBtn("Apply", () => ApplyProfileAsync(profile), "primary chip");
-            apply.Margin = new Thickness(10, 0, 6, 0);
-            Grid.SetColumn(apply, 2);
+            var switchTo = Ui.BusyBtn("Switch", () => SwitchProfileAsync(profile), "primary chip",
+                "Apply this profile and deploy only what differs");
+            switchTo.Margin = new Thickness(10, 0, 6, 0);
+            Grid.SetColumn(switchTo, 2);
+            grid.Children.Add(switchTo);
+
+            var apply = Ui.BusyBtn("Values only", () => ApplyProfileAsync(profile), "soft chip",
+                "Restore settings and enabled flags without changing the deployment");
+            apply.Margin = new Thickness(0, 0, 6, 0);
+            Grid.SetColumn(apply, 3);
             grid.Children.Add(apply);
 
             var pack = Ui.BusyBtn("Export pack", () => ExportModpackAsync(profile), "soft chip");
             pack.Margin = new Thickness(0, 0, 6, 0);
-            Grid.SetColumn(pack, 3);
+            Grid.SetColumn(pack, 4);
             grid.Children.Add(pack);
 
             var rename = Ui.BusyBtn("Rename", () => RenameProfileAsync(profile), "ghost chip");
             rename.Margin = new Thickness(0, 0, 6, 0);
-            Grid.SetColumn(rename, 4);
+            Grid.SetColumn(rename, 5);
             grid.Children.Add(rename);
 
             var delete = Ui.BusyBtn("Delete", () => DeleteProfileAsync(profile), "danger chip");
-            Grid.SetColumn(delete, 5);
+            Grid.SetColumn(delete, 6);
             grid.Children.Add(delete);
 
             _profilesPanel.Children.Add(Ui.Panel(grid, "tight"));
@@ -138,6 +150,98 @@ public partial class MainWindow
         catch (Exception exception)
         {
             await Dialogs.Info(this, "Could not export modpack", exception.Message);
+        }
+    }
+
+    private async Task ImportOfflineCollectionAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a collection (.vmmpack)",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("VI Mod Manager modpack") { Patterns = new[] { "*.vmmpack" } },
+            },
+        });
+
+        string? path = files.Count == 0 ? null : files[0].TryGetLocalPath();
+        if (path is null)
+        {
+            return;
+        }
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Folder containing the package zips",
+            AllowMultiple = false,
+        });
+        string? folder = folders.Count == 0 ? null : folders[0].TryGetLocalPath();
+        if (folder is null)
+        {
+            return;
+        }
+
+        ModpackDocument document;
+        CollectionResolution resolution;
+        try
+        {
+            document = await Task.Run(() => ModpackBundles.Read(path));
+            resolution = await Task.Run(() => _viewModel.ResolveCollection(document, folder));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not read collection", exception.Message);
+            return;
+        }
+
+        if (resolution.PresentCount == 0)
+        {
+            await Dialogs.Info(this, "Nothing matched",
+                $"{resolution.MissingCount} entr(ies) are missing and {resolution.MismatchCount} had a different hash. "
+                + "Put the package zips in that folder and try again.");
+            return;
+        }
+
+        string extra = resolution.ExtraFiles.Count > 0
+            ? $" {resolution.ExtraFiles.Count} other zip(s) in the folder are not part of this collection."
+            : "";
+        bool confirmed = await Dialogs.Confirm(this, "Offline collection",
+            $"“{document.Name}” has {resolution.PresentCount} present package(s) in that folder, "
+            + $"{resolution.MissingCount} missing and {resolution.MismatchCount} mismatched.{extra}\n\n"
+            + "Present packages are imported into your library, then the collection's load order and settings are applied. "
+            + "Hash-pinned packages are verified; name-only matches are flagged in the result. Nothing is downloaded, "
+            + "and files are not modified outside the library.",
+            "Import present packages");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginBusy("Importing offline collection…");
+            CollectionInstallResult result = await Task.Run(() => _viewModel.InstallCollection(document, folder));
+            RefreshAll();
+            var lines = new List<string>
+            {
+                $"Imported {result.Imported} package(s); applied {result.Applied} entr(ies).",
+            };
+            if (result.Missing.Count > 0)
+            {
+                lines.Add("Still missing: " + string.Join(", ", result.Missing.Take(10)));
+            }
+
+            lines.AddRange(result.Warnings.Take(10));
+            await Dialogs.Info(this, "Offline collection", string.Join("\n", lines));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not import collection", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
         }
     }
 

@@ -19,11 +19,49 @@ public sealed class LoadOutcome
     public string? ConfigPath { get; init; }
 }
 
+/// <summary>Outcome of applying a profile and reconciling the deployed set to it.</summary>
+public sealed class ProfileSwitchResult
+{
+    public int ConfigsApplied { get; set; }
+    public List<string> Unloaded { get; } = new();
+    public List<string> Deployed { get; } = new();
+    public List<string> Unchanged { get; } = new();
+    public List<(string Name, string Why)> Skipped { get; } = new();
+    public List<(string Name, string Why)> Failed { get; } = new();
+}
+
+/// <summary>
+/// The desired-state difference for a profile switch, computed before anything changes. It is a
+/// package-level diff (unload/deploy/unchanged), not a hard-link flip.
+/// </summary>
+public sealed record ProfileSwitchPlan(
+    IReadOnlyList<ModRecord> ToUnload,
+    IReadOnlyList<ModRecord> ToDeploy,
+    IReadOnlyList<ModRecord> Unchanged,
+    IReadOnlyList<(string Name, string Why)> Skipped);
+
+/// <summary>Bytes one package occupies across the library, the target and the backup store.</summary>
+public sealed record ModStorageUsage(
+    string Id,
+    string Name,
+    long ArchiveBytes,
+    long DeployedBytes,
+    long BackupBytes)
+{
+    public long TotalBytes => ArchiveBytes + DeployedBytes + BackupBytes;
+}
+
 public sealed class LoadSummary
 {
     public List<string> Loaded { get; } = new();
     public List<(string Name, string Why)> Skipped { get; } = new();
     public List<(string Name, string Why)> Failed { get; } = new();
+
+    /// <summary>Wall-clock duration of the whole bulk operation.</summary>
+    public TimeSpan Duration { get; set; }
+
+    /// <summary>Performance-budget advisories; never changes safety behavior.</summary>
+    public List<string> BudgetWarnings { get; } = new();
 }
 
 /// <summary>
@@ -47,6 +85,15 @@ public sealed record ConflictNode(
     string WinnerName,
     bool IsOverridden);
 
+/// <summary>
+/// A destination two enabled packages patch without necessarily shipping it. The later package in
+/// load order wins a key it also sets; per-file overrides do not apply to patch targets.
+/// </summary>
+public sealed record PatchConflictNode(
+    string Destination,
+    IReadOnlyList<(string Id, string Name)> Claimants,
+    string WinnerName);
+
 /// <summary>The deployment state immediately before a history-recorded action.</summary>
 public sealed record DeploymentSnapshot(
     string ModId,
@@ -63,12 +110,34 @@ public sealed class ModManager
     private readonly object _stateGate = new();
     private readonly DeploymentJournalStore _journal;
 
+    /// <summary>While positive, nested operations do not overwrite the one-step undo record.</summary>
+    private int _undoSuppression;
+
     public JsonStore<ModDatabase> Store { get; }
     public JsonStore<HistoryDatabase> History { get; }
     public JsonStore<ProfileDatabase>? Profiles { get; }
     public JsonStore<ScriptSetDatabase> ScriptSetStore { get; }
+
+    /// <summary>Original-target baselines recorded on first deployment, for drift detection.</summary>
+    public BaselineStore Baselines { get; }
+
+    /// <summary>Metadata-only pristine snapshots of target folders.</summary>
+    public TreeBaselineStore TreeBaselines { get; }
+
+    /// <summary>Local recycle bin for data that would otherwise be deleted.</summary>
+    public TrashStore Trash { get; }
+
+    /// <summary>One-step undo for the last reversible action.</summary>
+    public UndoStore Undo { get; }
+
+    /// <summary>Per-profile save-folder backups.</summary>
+    public SaveGameStore SaveGames { get; }
+
     public string ModsDir { get; }
     public string BackupsDir { get; }
+
+    /// <summary>The data root directory holding app-data JSON, logs, trash and history.</summary>
+    public string DataDir { get; }
     public PackageCache Cache { get; } = new();
     public LibraryCompactor Compactor { get; }
 
@@ -129,6 +198,12 @@ public sealed class ModManager
     /// <summary>True when an unreadable journal is preserving an unresolved transaction.</summary>
     public bool HasCorruptJournal { get; private set; }
 
+    /// <summary>
+    /// How the most recently imported archive reached the library: a delta transfer or a verified
+    /// full copy. Null when the last import was a folder or a loose file.
+    /// </summary>
+    public PackageTransferResult? LastPackageTransfer { get; private set; }
+
     public string? CorruptJournalPath => HasCorruptJournal ? _journal.FilePath : null;
 
     public ModManager(
@@ -137,7 +212,12 @@ public sealed class ModManager
         string modsDir,
         string backupsDir,
         JsonStore<ProfileDatabase>? profiles = null,
-        JsonStore<ScriptSetDatabase>? scriptSets = null)
+        JsonStore<ScriptSetDatabase>? scriptSets = null,
+        BaselineStore? baselines = null,
+        TrashStore? trash = null,
+        UndoStore? undo = null,
+        TreeBaselineStore? treeBaselines = null,
+        SaveGameStore? saveGames = null)
     {
         Store = store;
         History = history;
@@ -150,12 +230,63 @@ public sealed class ModManager
         Compactor = new LibraryCompactor(ModsDir);
         Directory.CreateDirectory(ModsDir);
         Directory.CreateDirectory(BackupsDir);
+        DataDir = dataDir;
         PayloadDir = Path.Combine(dataDir, "payload");
         HistoryDir = Path.Combine(dataDir, "history");
+
+        Baselines = baselines ?? BaselineStore.ForDataDirectory(dataDir);
+        TreeBaselines = treeBaselines ?? TreeBaselineStore.ForDataDirectory(dataDir);
+        Trash = trash ?? TrashStore.ForDataDirectory(dataDir);
+        Undo = undo ?? UndoStore.ForDataDirectory(dataDir);
+        SaveGames = saveGames ?? new SaveGameStore(dataDir);
 
         _journal = new DeploymentJournalStore(dataDir);
         AppLog.Configure(Path.Combine(dataDir, "logs"));
         RecoverPendingOperation();
+    }
+
+    /// <summary>A scope that prevents nested destructive calls from overwriting the undo record.</summary>
+    private IDisposable SuppressUndo()
+    {
+        _undoSuppression++;
+        return new UndoSuppressionScope(this);
+    }
+
+    private sealed class UndoSuppressionScope : IDisposable
+    {
+        private readonly ModManager _owner;
+        private bool _released;
+
+        public UndoSuppressionScope(ModManager owner) => _owner = owner;
+
+        public void Dispose()
+        {
+            if (_released)
+            {
+                return;
+            }
+
+            _released = true;
+            _owner._undoSuppression--;
+        }
+    }
+
+    /// <summary>Records one-step undo unless a surrounding operation is managing it.</summary>
+    private void RecordUndo(UndoRecord record, bool force = false)
+    {
+        if (!force && _undoSuppression > 0)
+        {
+            return;
+        }
+
+        record.Time = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        string? previousId = Undo.Last?.Id;
+        Undo.Record(record);
+        Undo.PruneExcept(record.Id);
+        if (!string.IsNullOrEmpty(previousId) && previousId != record.Id)
+        {
+            Undo.DeleteSnapshot(previousId!);
+        }
     }
 
     // --------------------------------------------------------------- coordination
@@ -255,6 +386,16 @@ public sealed class ModManager
             return;
         }
 
+        if (read.Status == JournalReadStatus.Unsupported)
+        {
+            HasCorruptJournal = false;
+            RecoveryWarning =
+                $"The transaction record at {_journal.FilePath} belongs to a newer VI Mod Manager data schema and was preserved unchanged. Deployments and unloads are blocked: "
+                + read.Error;
+            AppLog.Error(RecoveryWarning);
+            return;
+        }
+
         if (read.Status == JournalReadStatus.Corrupt)
         {
             HasCorruptJournal = true;
@@ -345,6 +486,7 @@ public sealed class ModManager
             mod.InstallId = journal.InstallId;
             mod.LoadedAt ??= DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             Store.Save();
+            Baselines.Capture(mod, journal.TargetDir);
             return;
         }
 
@@ -378,6 +520,7 @@ public sealed class ModManager
         }
 
         ApplyRebases(journal.Rebases);
+        Baselines.Remove(journal.ModId, journal.TargetDir);
         mod.Installed = false;
         mod.InstalledFiles = new List<InstalledFile>();
         mod.InstallId = null;
@@ -463,6 +606,25 @@ public sealed class ModManager
             AppLog.Info($"Deduplicated {result.Linked} package(s); about {result.ReclaimedBytes} byte(s) reclaimed.");
             AddHistory("Storage deduplicated", $"{result.Linked} package(s)",
                 $"~{result.ReclaimedBytes:N0} byte(s) reclaimed");
+
+            if (_undoSuppression == 0 && result.Links is { Count: > 0 })
+            {
+                RecordUndo(new UndoRecord
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Kind = UndoKinds.Compact,
+                    Label = $"Deduplicate {result.Linked} package(s)",
+                    Detail = $"~{result.ReclaimedBytes:N0} byte(s)",
+                    Files = result.Links
+                        .Select(link => new UndoFile
+                        {
+                            Destination = link.DuplicatePath,
+                            Snapshot = link.CanonicalPath,
+                            Hash = link.Hash,
+                        })
+                        .ToList(),
+                });
+            }
         }
 
         return result;
@@ -518,12 +680,31 @@ public sealed class ModManager
         using var operation = EnterOperation();
         EnsureRecovered();
 
+        ScriptSet? removed = ScriptSetStore.Current.Sets.FirstOrDefault(saved =>
+            string.Equals(saved.Name, set.Name, StringComparison.OrdinalIgnoreCase));
+        string removedJson = System.Text.Json.JsonSerializer.Serialize(
+            removed ?? set, SafetyJson.Options);
+
         ScriptSets.Delete(ScriptSetStore, set);
         AppLog.Info($"Script set deleted: {set.Name}.");
         AddHistory("Script set deleted", set.Name);
+
+        if (_undoSuppression == 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.RemoveScriptSet,
+                Label = $"Delete script set {set.Name}",
+                RestoreModJson = removedJson,
+            });
+        }
     }
 
-    public (ModRecord Record, PackageContents Info) ImportPackage(string packagePath, PackageSource? source = null)
+    public (ModRecord Record, PackageContents Info) ImportPackage(
+        string packagePath,
+        PackageSource? source = null,
+        string? previousPackagePath = null)
     {
         using var operation = EnterOperation();
         EnsureRecovered();
@@ -539,7 +720,7 @@ public sealed class ModManager
             {
                 string folder = Path.Combine(parent, Path.GetFileNameWithoutExtension(packagePath));
                 Archives.ExtractTo(packagePath, folder);
-                return ImportCore(folder, source);
+                return ImportCore(folder, source, previousPackagePath);
             }
             finally
             {
@@ -547,11 +728,15 @@ public sealed class ModManager
             }
         }
 
-        return ImportCore(packagePath, source);
+        return ImportCore(packagePath, source, previousPackagePath);
     }
 
-    private (ModRecord Record, PackageContents Info) ImportCore(string packagePath, PackageSource? source)
+    private (ModRecord Record, PackageContents Info) ImportCore(
+        string packagePath,
+        PackageSource? source,
+        string? previousPackagePath = null)
     {
+        LastPackageTransfer = null;
         if (string.IsNullOrWhiteSpace(packagePath))
         {
             throw new PackageException("Choose a package file or folder first.");
@@ -685,7 +870,7 @@ public sealed class ModManager
         }
         else if (zip)
         {
-            File.Copy(packagePath, destination, true);
+            LastPackageTransfer = PackageTransfer.Copy(packagePath, destination, previousPackagePath);
         }
         else
         {
@@ -878,7 +1063,28 @@ public sealed class ModManager
                 "A deployed package needs its target folder before it can be replaced.");
         }
 
-        var (replacement, _) = ImportPackage(newPackagePath, source);
+        using var undoSuppression = SuppressUndo();
+
+        // Capture everything needed to reverse this replacement before anything moves.
+        string existingJson = System.Text.Json.JsonSerializer.Serialize(existing, SafetyJson.Options);
+        string existingPackage = existing.Package;
+        string existingId = existing.Id;
+        bool existingInstalled = existing.Installed;
+        string undoTarget = targetDir is null ? "" : Path.GetFullPath(targetDir);
+        var existingOverrides = Store.Current.FileOverrides
+            .Where(overrideEntry => overrideEntry.WinnerId == existingId)
+            .Select(overrideEntry => new FileOverride
+            {
+                Destination = overrideEntry.Destination,
+                WinnerId = overrideEntry.WinnerId,
+            })
+            .ToList();
+
+        string previousArchive = Path.Combine(ModsDir, existing.Package);
+        var (replacement, _) = ImportPackage(
+            newPackagePath,
+            source,
+            File.Exists(previousArchive) ? previousArchive : null);
         replacement.Priority = existing.Priority;
         replacement.Enabled = existing.Enabled;
         replacement.AutoDeploy = existing.AutoDeploy || replacement.AutoDeploy;
@@ -999,6 +1205,24 @@ public sealed class ModManager
                     archived));
         }
 
+        // One-step undo for the whole replacement, independent of the nested removes/installs.
+        // Only when not itself nested inside another operation that owns the undo record.
+        RecordUndo(new UndoRecord
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Kind = UndoKinds.Replace,
+            Label = $"Replace {existing.Name}",
+            Detail = $"replaced with {replacement.Name}",
+            ModId = existingId,
+            TargetDir = undoTarget,
+            ReplacementId = replacement.Id,
+            WasInstalled = existingInstalled,
+            RestoreModJson = existingJson,
+            RestoreOverridesJson = System.Text.Json.JsonSerializer.Serialize(existingOverrides, SafetyJson.Options),
+            RestoreArchive = archived,
+            OriginalPackage = existingPackage,
+        }, force: _undoSuppression <= 1);
+
         return replacement;
     }
 
@@ -1011,6 +1235,9 @@ public sealed class ModManager
     {
         using var operation = EnterOperation();
         EnsureRecovered();
+        // A restore is not itself a listed one-step-undo target; don't let nested
+        // uninstall/replace records clobber the current undo slot.
+        using var undoSuppression = SuppressUndo();
 
         if (!entry.CanRestore)
         {
@@ -1259,6 +1486,40 @@ public sealed class ModManager
         }
 
         string package = Path.Combine(ModsDir, mod.Package);
+
+        // Keep a full copy of what is removed so one-step undo can restore it. Prefer trash over
+        // deletion so even "empty trash" is a separate, explicit step.
+        string modJson = System.Text.Json.JsonSerializer.Serialize(mod, SafetyJson.Options);
+        string? trashedId = null;
+        var removedOverrides = new List<FileOverride>();
+
+        // Capture which overrides pointed at this package before dropping them.
+        lock (_stateGate)
+        {
+            removedOverrides = Store.Current.FileOverrides
+                .Where(overrideEntry => overrideEntry.WinnerId == mod.Id)
+                .Select(overrideEntry => new FileOverride
+                {
+                    Destination = overrideEntry.Destination,
+                    WinnerId = overrideEntry.WinnerId,
+                })
+                .ToList();
+        }
+
+        // Move the archive aside first so restoring the record can also restore its bytes.
+        if (File.Exists(package))
+        {
+            try
+            {
+                TrashEntry trashed = Trash.MoveFile("package", $"Removed {mod.Name}", package, package);
+                trashedId = trashed.Id;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"Could not move package archive '{package}' to trash: {exception.Message}");
+            }
+        }
+
         lock (_stateGate)
         {
             Store.Current.Mods.RemoveAll(candidate => candidate.Id == mod.Id);
@@ -1267,17 +1528,21 @@ public sealed class ModManager
         }
 
         Cache.Invalidate(package);
-        try
+        Baselines.Remove(mod.Id);
+
+        if (_undoSuppression == 0)
         {
-            if (File.Exists(package))
+            RecordUndo(new UndoRecord
             {
-                File.Delete(package);
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // The record is already gone; an orphaned archive is harmless and can be cleaned up manually.
-            AppLog.Warn($"Could not delete package archive '{package}': {exception.Message}");
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.Remove,
+                Label = $"Remove {mod.Name}",
+                Detail = $"'{mod.Name}' moved to trash",
+                ModId = mod.Id,
+                RestoreModJson = modJson,
+                RestoreOverridesJson = System.Text.Json.JsonSerializer.Serialize(removedOverrides, SafetyJson.Options),
+                TrashIds = trashedId is null ? new List<string>() : new List<string> { trashedId },
+            });
         }
 
         AppLog.Info($"Removed '{mod.Name}' from the library.");
@@ -1384,6 +1649,53 @@ public sealed class ModManager
         }
 
         return result.OrderBy(node => node.Destination, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Groups destinations that two enabled packages patch. This is separate from
+    /// <see cref="ConflictTree"/> because a per-file override cannot stop a patch from applying.
+    /// </summary>
+    public IReadOnlyList<PatchConflictNode> PatchConflicts()
+    {
+        var claims = new Dictionary<string, List<(string Id, string Name, int Priority)>>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (ModRecord mod in SnapshotMods().Where(mod => mod.Enabled))
+        {
+            IReadOnlyList<TextPatch> patches;
+            try
+            {
+                patches = TextPatches.Parse(ManifestFor(mod));
+            }
+            catch (PackageException)
+            {
+                continue;
+            }
+
+            foreach (TextPatch patch in patches)
+            {
+                if (!claims.TryGetValue(patch.File, out var list))
+                {
+                    list = new List<(string, string, int)>();
+                    claims[patch.File] = list;
+                }
+
+                if (!list.Any(claim => claim.Id == mod.Id))
+                {
+                    list.Add((mod.Id, mod.Name, mod.Priority));
+                }
+            }
+        }
+
+        return claims
+            .Where(pair => pair.Value.Count > 1)
+            .Select(pair => new PatchConflictNode(
+                pair.Key,
+                pair.Value.Select(claim => (claim.Id, claim.Name)).ToList(),
+                pair.Value.OrderByDescending(claim => claim.Priority)
+                    .ThenByDescending(claim => claim.Name, StringComparer.OrdinalIgnoreCase)
+                    .First().Name))
+            .OrderBy(node => node.Destination, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     // ------------------------------------------------------------------ packages
@@ -2136,6 +2448,61 @@ public sealed class ModManager
             DirectoryBytes(PayloadDir));
     }
 
+    /// <summary>
+    /// Per-package storage across the library archive, deployed source bytes and backup files.
+    /// Deployed bytes use the recorded uncompressed source size, so the ledger does not need the
+    /// target folder to be present. Read-only.
+    /// </summary>
+    public IReadOnlyList<ModStorageUsage> MeasureModStorage()
+    {
+        using var operation = EnterOperation();
+        var usage = new List<ModStorageUsage>();
+
+        foreach (ModRecord mod in SnapshotMods())
+        {
+            long archive = 0;
+            try
+            {
+                string package = Path.Combine(ModsDir, mod.Package);
+                if (File.Exists(package))
+                {
+                    archive = new FileInfo(package).Length;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable archive contributes nothing.
+            }
+
+            long deployed = mod.InstalledFiles.Sum(file => Math.Max(0, file.SourceSize));
+            long backups = 0;
+            foreach (InstalledFile file in mod.InstalledFiles)
+            {
+                if (string.IsNullOrWhiteSpace(file.Backup))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string path = Paths.ResolveWithin(BackupsDir, file.Backup);
+                    if (File.Exists(path))
+                    {
+                        backups += new FileInfo(path).Length;
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PackageException)
+                {
+                    // A missing backup is still a valid ledger entry.
+                }
+            }
+
+            usage.Add(new ModStorageUsage(mod.Id, mod.Name, archive, deployed, backups));
+        }
+
+        return usage.OrderByDescending(item => item.TotalBytes).ToList();
+    }
+
     private static long DirectoryBytes(string directory)
     {
         long total = 0;
@@ -2274,6 +2641,10 @@ public sealed class ModManager
         }
 
         int repaired = 0;
+        var undoFiles = new List<UndoFile>();
+        string undoId = Guid.NewGuid().ToString("N");
+        string? undoDir = null;
+        int snapshotIndex = 0;
         using (var archive = Packages.OpenArchive(package))
         {
             var entries = EntryLookup(archive);
@@ -2294,11 +2665,38 @@ public sealed class ModManager
                 string destination = Paths.ResolveWithin(root, file.Destination);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 string temp = StagingPath(root, destination, "repair");
+                string priorInstalledHash = file.InstalledHash;
                 try
                 {
                     destination = Paths.ResolveWithin(root, file.Destination);
                     (_, string hash) = Packages.ExtractEntryToFileAndHash(entry, temp, createNew: true);
                     destination = Paths.ResolveWithin(root, file.Destination);
+
+                    // Snapshot the damaged file before overwriting it so undo can put it back.
+                    if (_undoSuppression == 0)
+                    {
+                        string snapshot;
+                        bool existed = File.Exists(destination);
+                        if (existed)
+                        {
+                            undoDir ??= Undo.CreateSnapshotDirectory(undoId);
+                            snapshot = Path.Combine(undoDir, snapshotIndex++ + Path.GetExtension(destination));
+                            File.Copy(destination, snapshot, true);
+                        }
+                        else
+                        {
+                            snapshot = "";
+                        }
+
+                        undoFiles.Add(new UndoFile
+                        {
+                            Destination = destination,
+                            Snapshot = snapshot,
+                            Existed = existed,
+                            PriorInstalledHash = priorInstalledHash,
+                        });
+                    }
+
                     File.Move(temp, destination, true);
                     file.InstalledHash = hash;
                     repaired++;
@@ -2312,6 +2710,7 @@ public sealed class ModManager
 
         if (repaired == 0)
         {
+            Undo.DeleteSnapshot(undoId);
             return 0;
         }
 
@@ -2329,6 +2728,28 @@ public sealed class ModManager
 
         AppLog.Info($"Repaired {repaired} file(s) for '{mod.Name}'.");
         AddHistory("Repaired", mod.Name, $"{repaired} file(s) re-extracted");
+
+        // Update baseline deployed hashes to the repaired content.
+        Baselines.UpdateDeployedHashes(mod.Id, mod.InstalledFiles, root);
+
+        if (_undoSuppression == 0 && undoFiles.Count > 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = undoId,
+                Kind = UndoKinds.Repair,
+                Label = $"Repair {mod.Name}",
+                Detail = $"{repaired} file(s) re-extracted",
+                ModId = mod.Id,
+                TargetDir = root,
+                Files = undoFiles,
+            });
+        }
+        else
+        {
+            Undo.DeleteSnapshot(undoId);
+        }
+
         return repaired;
     }
 
@@ -2612,6 +3033,11 @@ public sealed class ModManager
         _journal.Delete();
         AppLog.Info(
             $"Deploy complete for '{mod.Name}': {installed.Count} written, {reused.Count} unchanged.");
+
+        // Record the original-target baseline and deployed hashes for drift detection.
+        Baselines.Capture(mod, root);
+
+        bool recordDeployUndo = _undoSuppression == 0 && reuse is null;
         if (reuse is null)
         {
             AddHistory(
@@ -2619,6 +3045,19 @@ public sealed class ModManager
                 mod.Name,
                 $"{installed.Count} file(s)",
                 new DeploymentSnapshot(mod.Id, false, null, null, null));
+        }
+
+        if (recordDeployUndo)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.Deploy,
+                Label = $"Deploy {mod.Name}",
+                Detail = $"{installed.Count} file(s)",
+                ModId = mod.Id,
+                TargetDir = root,
+            });
         }
 
         return mod.InstalledFiles.Count;
@@ -2778,6 +3217,10 @@ public sealed class ModManager
 
         _journal.Delete();
         PruneBackupBlobs();
+
+        // Keep baseline drift detection in sync with the rewritten config file.
+        Baselines.UpdateDeployedHashes(mod.Id, mod.InstalledFiles, root);
+
         AppLog.Info($"Config written for '{mod.Name}' at {entry.Destination}.");
         AddHistory("Values written", mod.Name, entry.Destination);
         return entry.Destination;
@@ -2813,7 +3256,7 @@ public sealed class ModManager
         };
     }
 
-    public LoadSummary LoadAll(string targetDir)
+    public LoadSummary LoadAll(string targetDir, IProgress<OperationProgress>? progress = null)
     {
         using var operation = EnterOperation();
         EnsureRecovered();
@@ -2824,7 +3267,21 @@ public sealed class ModManager
         }
 
         var summary = new LoadSummary();
-        foreach (var mod in LoadOrder())
+        var newlyDeployed = new List<string>();
+        string root = Path.GetFullPath(targetDir);
+
+        var order = LoadOrder();
+        int total = order.Count;
+        int processed = 0;
+        long bytesProcessed = 0;
+        long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        var reporter = new ProgressReporter("Deploy package set", progress);
+        reporter.Report("start", 0, total, $"Deploying {total} package(s)…");
+
+        // Bulk deployment is one action: undo restores everything it added in one step.
+        using var undoSuppression = SuppressUndo();
+
+        foreach (var mod in order)
         {
             if (RecoveryWarning is not null)
             {
@@ -2837,6 +3294,8 @@ public sealed class ModManager
                 summary.Skipped.Add((mod.Name, "No manifest and auto-deploy is off"));
                 continue;
             }
+
+            bool wasInstalled = mod.Installed;
 
             if (!mod.Installed)
             {
@@ -2854,6 +3313,12 @@ public sealed class ModManager
             {
                 LoadMod(mod, targetDir);
                 summary.Loaded.Add(mod.Name);
+                if (!wasInstalled && mod.Installed)
+                {
+                    newlyDeployed.Add(mod.Id);
+                }
+
+                bytesProcessed += mod.InstalledFiles.Sum(file => file.SourceSize);
             }
             catch (Exception exception) when (
                 exception is InvalidOperationException
@@ -2866,9 +3331,37 @@ public sealed class ModManager
             {
                 summary.Failed.Add((mod.Name, exception.Message));
             }
+
+            processed++;
+            reporter.Report(
+                "deploying",
+                processed,
+                total,
+                mod.Name,
+                bytesProcessed: bytesProcessed,
+                totalBytes: total);
         }
 
+        TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startTicks);
+        summary.Duration = elapsed;
+        ApplyBudget(summary, elapsed, total, bytesProcessed);
+        reporter.Report("complete", total, total, $"{summary.Loaded.Count} deployed, {summary.Failed.Count} failed");
+
         AddHistory("Deployed package set", $"{summary.Loaded.Count} deployed, {summary.Failed.Count} failed");
+
+        if (newlyDeployed.Count > 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.DeploySet,
+                Label = $"Deploy {newlyDeployed.Count} package(s)",
+                Detail = $"{summary.Loaded.Count} deployed",
+                TargetDir = root,
+                ModIds = newlyDeployed,
+            }, force: true);
+        }
+
         return summary;
     }
 
@@ -3080,6 +3573,15 @@ public sealed class ModManager
         // journal already records these transfers, so recovery can repeat them after a crash.
         ApplyRebases(journal.Rebases);
 
+        // Transfer drift baselines for shadowed paths to the owning package, then drop ours.
+        foreach (BackupRebase rebase in journal.Rebases)
+        {
+            bool existed = !string.IsNullOrWhiteSpace(rebase.Backup);
+            Baselines.Rebase(rebase.Destination, rebase.OwnerModId, rebase.BackupHash, existed, root);
+        }
+
+        Baselines.Remove(mod.Id, root);
+
         mod.Installed = false;
         mod.InstalledFiles = new List<InstalledFile>();
         mod.InstallId = null;
@@ -3104,6 +3606,20 @@ public sealed class ModManager
             mod.Name,
             $"{restored} original file(s) restored",
             new DeploymentSnapshot(mod.Id, true, mod.Package, mod.Sha256, null));
+
+        if (_undoSuppression == 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.Unload,
+                Label = $"Unload {mod.Name}",
+                Detail = $"{restored} original file(s) restored",
+                ModId = mod.Id,
+                TargetDir = root,
+            });
+        }
+
         return restored;
     }
 
@@ -3795,6 +4311,147 @@ public sealed class ModManager
         return applied;
     }
 
+    /// <summary>
+    /// Applies a profile and makes the target match it: packages the profile disables are unloaded,
+    /// enabled packages that are not deployed are installed in load order, and unchanged packages
+    /// are left exactly as they are. Existing incremental and hard-link paths are reused, so only
+    /// real differences touch the disk. A failure in one package does not stop the rest.
+    /// </summary>
+    /// <summary>
+    /// Computes what a profile switch would unload, deploy or leave alone without changing
+    /// anything. A blocked package is reported instead of being attempted.
+    /// </summary>
+    public ProfileSwitchPlan PlanProfileSwitch(ModProfile profile, string? targetDir)
+    {
+        var unload = new List<ModRecord>();
+        var deploy = new List<ModRecord>();
+        var unchanged = new List<ModRecord>();
+        var skipped = new List<(string Name, string Why)>();
+        bool hasTarget = !string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(targetDir);
+        string root = hasTarget ? Path.GetFullPath(targetDir!) : "";
+
+        foreach (ModRecord mod in SnapshotMods())
+        {
+            bool desired = profile.Enabled.TryGetValue(mod.Id, out bool saved) ? saved : mod.Enabled;
+            if (mod.Installed && !desired)
+            {
+                if (hasTarget)
+                {
+                    unload.Add(mod);
+                }
+                else
+                {
+                    unchanged.Add(mod);
+                }
+
+                continue;
+            }
+
+            if (!mod.Installed && desired)
+            {
+                if (!hasTarget)
+                {
+                    unchanged.Add(mod);
+                    continue;
+                }
+
+                if (!mod.HasManifest && !mod.AutoDeploy)
+                {
+                    skipped.Add((mod.Name, "No manifest and auto-deploy is off"));
+                    continue;
+                }
+
+                DeploymentPlan plan = BuildPlan(mod, root);
+                if (!plan.CanDeploy)
+                {
+                    skipped.Add((mod.Name, string.Join(" ", plan.Blockers)));
+                    continue;
+                }
+
+                deploy.Add(mod);
+                continue;
+            }
+
+            unchanged.Add(mod);
+        }
+
+        return new ProfileSwitchPlan(unload, deploy, unchanged, skipped);
+    }
+
+    public ProfileSwitchResult SwitchProfile(ModProfile profile, string? targetDir)
+    {
+        using var operation = EnterOperation();
+        EnsureRecovered();
+        using var undoSuppression = SuppressUndo();
+
+        // Plan from the current state, before the profile rewrites Enabled flags.
+        ProfileSwitchPlan plan = PlanProfileSwitch(profile, targetDir);
+        var result = new ProfileSwitchResult { ConfigsApplied = ApplyProfile(profile, targetDir) };
+        if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir))
+        {
+            return result;
+        }
+
+        string root = Path.GetFullPath(targetDir);
+        foreach (ModRecord mod in plan.ToUnload)
+        {
+            try
+            {
+                Uninstall(mod, root);
+                result.Unloaded.Add(mod.Name);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException or PackageException or IOException
+                or UnauthorizedAccessException or ArgumentException or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                result.Failed.Add((mod.Name, exception.Message));
+            }
+        }
+
+        foreach (ModRecord mod in plan.ToDeploy)
+        {
+            try
+            {
+                Install(mod, root);
+                result.Deployed.Add(mod.Name);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException or PackageException or IOException
+                or UnauthorizedAccessException or ArgumentException or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                result.Failed.Add((mod.Name, exception.Message));
+            }
+        }
+
+        foreach (ModRecord mod in plan.Unchanged)
+        {
+            result.Unchanged.Add(mod.Name);
+        }
+
+        result.Skipped.AddRange(plan.Skipped);
+
+        AddHistory("Profile switched", profile.Name,
+            $"{result.Deployed.Count} deployed, {result.Unloaded.Count} unloaded, {result.Failed.Count} failed");
+
+        if (plan.ToDeploy.Count > 0 || plan.ToUnload.Count > 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.ProfileSwitch,
+                Label = $"Switch to profile {profile.Name}",
+                Detail = $"{result.Deployed.Count} deployed, {result.Unloaded.Count} unloaded",
+                TargetDir = root,
+                ModIds = plan.ToDeploy.Select(mod => mod.Id).ToList(),
+                RestoreInstalledIds = plan.ToUnload.Select(mod => mod.Id).ToList(),
+            }, force: _undoSuppression <= 1);
+        }
+
+        return result;
+    }
+
     public ModpackDocument BuildModpack(string name, ModProfile? profile) =>
         ModpackBundles.Build(name, ListMods(), profile, Store.Current.FileOverrides);
 
@@ -3918,9 +4575,24 @@ public sealed class ModManager
             throw new InvalidOperationException("Profiles are not available in this data root.");
         }
 
+        ModProfile? removed = Profiles.Current.Profiles.FirstOrDefault(candidate => candidate.Id == profile.Id);
+        string removedJson = System.Text.Json.JsonSerializer.Serialize(profile, SafetyJson.Options);
+
         Profiles.Current.Profiles.RemoveAll(candidate => candidate.Id == profile.Id);
         Profiles.Save();
         AddHistory("Profile deleted", profile.Name);
+
+        // Destructive but reversible: one-step undo restores the full profile.
+        if (_undoSuppression == 0)
+        {
+            RecordUndo(new UndoRecord
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.RemoveProfile,
+                Label = $"Delete profile {profile.Name}",
+                RestoreModJson = removed is null ? removedJson : System.Text.Json.JsonSerializer.Serialize(removed, SafetyJson.Options),
+            });
+        }
     }
 
     // ------------------------------------------------------------------ async IO
@@ -3929,26 +4601,648 @@ public sealed class ModManager
         PackageSource? source = null) => Task.Run(() => ImportPackage(path, source));
     public Task<int> InstallAsync(ModRecord mod, string targetDir) => Task.Run(() => Install(mod, targetDir));
     public Task<LoadOutcome> LoadModAsync(ModRecord mod, string targetDir) => Task.Run(() => LoadMod(mod, targetDir));
-    public Task<LoadSummary> LoadAllAsync(string targetDir) => Task.Run(() => LoadAll(targetDir));
+    public Task<LoadSummary> LoadAllAsync(string targetDir, IProgress<OperationProgress>? progress = null) =>
+        Task.Run(() => LoadAll(targetDir, progress));
     public Task<int> UninstallAsync(ModRecord mod, string targetDir) => Task.Run(() => Uninstall(mod, targetDir));
 
     public void ClearHistory()
     {
         using var operation = EnterOperation();
+
+        // Snapshot the full log before clearing, and move restorable archives to trash instead of
+        // deleting them. One-step undo restores both.
+        string historyJson = System.Text.Json.JsonSerializer.Serialize(
+            new HistoryDatabase { Entries = History.Current.Entries.ToList() },
+            SafetyJson.Options);
+        string? trashedHistoryId = null;
+
+        if (Directory.Exists(HistoryDir))
+        {
+            try
+            {
+                TrashEntry trashed = Trash.MoveDirectory("history", "Activity log archives", HistoryDir, HistoryDir);
+                trashedHistoryId = trashed.Id;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"History archives could not be moved to trash: {exception.Message}");
+            }
+        }
+
         History.Current.Entries.Clear();
         History.Save();
 
-        try
+        if (_undoSuppression == 0)
         {
-            if (Directory.Exists(HistoryDir))
+            RecordUndo(new UndoRecord
             {
-                Directory.Delete(HistoryDir, true);
+                Id = Guid.NewGuid().ToString("N"),
+                Kind = UndoKinds.ClearHistory,
+                Label = "Clear activity log",
+                Detail = "Activity log and archives moved to trash",
+                RestoreHistoryJson = historyJson,
+                TrashIds = trashedHistoryId is null ? new List<string>() : new List<string> { trashedHistoryId },
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ undo & trash
+
+    /// <summary>Short description of the last reversible action, or null when nothing can be undone.</summary>
+    public string? UndoLabel => Undo.Last?.Label;
+
+    /// <summary>Kind of the last reversible action, or null when nothing can be undone.</summary>
+    public string? UndoKind => Undo.Last?.Kind;
+
+    public IReadOnlyList<TrashEntry> ListTrash() => Trash.List();
+
+    /// <summary>Moves one recycle-bin entry back to the path it was removed from.</summary>
+    public void RestoreTrash(TrashEntry entry)
+    {
+        using var operation = EnterOperation();
+        Trash.RestoreTo(entry, entry.OriginalPath);
+    }
+
+    /// <summary>Permanently deletes one recycle-bin entry.</summary>
+    public void DeleteTrash(TrashEntry entry)
+    {
+        using var operation = EnterOperation();
+        Trash.Delete(entry);
+    }
+
+    public void EmptyTrash()
+    {
+        using var operation = EnterOperation();
+        Trash.Empty();
+    }
+
+    public void PruneTrash(int retentionDays, int maxItems)
+    {
+        using var operation = EnterOperation();
+        Trash.Prune(retentionDays, maxItems);
+
+        UndoRecord? last = Undo.Last;
+        if (last is not null)
+        {
+            HashSet<string> remainingTrashIds = Trash.List()
+                .Select(entry => entry.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            if (last.TrashIds.Any(id => !remainingTrashIds.Contains(id)))
+            {
+                // Expired trash can no longer support undo; drop the stale record and its snapshots.
+                Undo.Clear();
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    }
+
+    public BaselineDrift DetectBaselineDrift(ModRecord mod, string targetDir) =>
+        Baselines.Detect(mod, targetDir);
+
+    public IReadOnlyList<BaselineRecord> ListBaselines() => Baselines.List();
+
+    /// <summary>Records a metadata-only pristine snapshot of the target folder.</summary>
+    public TreeBaselineRecord CaptureTreeBaseline(string targetDir)
+    {
+        using var operation = EnterOperation();
+        return TreeBaselines.Capture(targetDir);
+    }
+
+    /// <summary>Compares the target with its pristine snapshot and names the owning package.</summary>
+    public TreeBaselineDiff VerifyTreeBaseline(string targetDir)
+    {
+        using var operation = EnterOperation();
+        var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ModRecord mod in SnapshotMods().Where(mod => mod.Installed))
         {
-            AppLog.Warn($"History archives could not be removed: {exception.Message}");
+            foreach (InstalledFile file in mod.InstalledFiles)
+            {
+                owners.TryAdd(file.Destination.Replace('\\', '/'), mod.Name);
+            }
         }
+
+        return TreeBaselines.Verify(targetDir, owners);
+    }
+
+    public void RemoveTreeBaseline(string targetDir)
+    {
+        using var operation = EnterOperation();
+        TreeBaselines.Remove(targetDir);
+    }
+
+    /// <summary>
+    /// Reverses the single last reversible action. Anything it would clobber is itself moved to
+    /// trash or restored from a snapshot, so undo does not destroy data.
+    /// </summary>
+    public UndoOutcome UndoLast()
+    {
+        using var operation = EnterOperation();
+        using var suppression = SuppressUndo();
+
+        UndoRecord? record = Undo.Last;
+        if (record is null)
+        {
+            return new UndoOutcome(false, "", "There is nothing to undo.");
+        }
+
+        try
+        {
+            switch (record.Kind)
+            {
+                case UndoKinds.Remove:
+                    UndoRemove(record);
+                    break;
+                case UndoKinds.ClearHistory:
+                    UndoClearHistory(record);
+                    break;
+                case UndoKinds.Repair:
+                    UndoRepair(record);
+                    break;
+                case UndoKinds.Compact:
+                    UndoCompact(record);
+                    break;
+                case UndoKinds.Deploy:
+                    UndoDeploy(record);
+                    break;
+                case UndoKinds.Unload:
+                    UndoUnload(record);
+                    break;
+                case UndoKinds.Replace:
+                    UndoReplace(record);
+                    break;
+                case UndoKinds.DeploySet:
+                    UndoDeploySet(record);
+                    break;
+                case UndoKinds.RemoveProfile:
+                    UndoRemoveProfile(record);
+                    break;
+                case UndoKinds.RemoveScriptSet:
+                    UndoRemoveScriptSet(record);
+                    break;
+                case UndoKinds.ProfileSwitch:
+                    UndoProfileSwitch(record);
+                    break;
+                default:
+                    return new UndoOutcome(false, record.Kind, $"Cannot undo '{record.Kind}'.");
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException
+                or PackageException or System.Text.Json.JsonException or System.ArgumentException)
+        {
+            AppLog.Error($"Undo of '{record.Label}' failed.", exception);
+            return new UndoOutcome(false, record.Kind, "Undo failed: " + exception.Message);
+        }
+
+        string label = record.Label;
+        string kind = record.Kind;
+        Undo.Clear();
+        // Undoing a cleared log restores the exact prior entries; don't append to a just-restored log.
+        if (kind != UndoKinds.ClearHistory)
+        {
+            AddHistory("Undone", label, kind);
+        }
+
+        AppLog.Info($"Undid {kind}: {label}.");
+        return new UndoOutcome(true, kind, "Undone: " + label);
+    }
+
+    private void UndoRemove(UndoRecord record)
+    {
+        ModRecord? restored = Deserialize<ModRecord>(record.RestoreModJson);
+        if (restored is null)
+        {
+            throw new InvalidOperationException("The removed package record could not be read.");
+        }
+
+        // Restore the archive first so the record always has its bytes again.
+        RestoreTrashedFile(record.TrashIds, ModsDir, restored.Package ?? "");
+        if (record.TrashIds.Count > 0 && !string.IsNullOrWhiteSpace(restored.Package))
+        {
+            string expected = Paths.ResolveWithin(ModsDir, Paths.SafeRelative(restored.Package));
+            if (!File.Exists(expected))
+            {
+                // Refuse to restore a record whose archive was emptied from the bin: a package
+                // record without its bytes would fail later in a confusing way.
+                throw new InvalidOperationException(
+                    "The removed package archive is no longer in the recycle bin; restore it there first.");
+            }
+        }
+
+        lock (_stateGate)
+        {
+            if (Store.Current.Mods.All(candidate => candidate.Id != restored.Id))
+            {
+                Store.Current.Mods.Add(restored);
+            }
+
+            foreach (FileOverride overrideEntry in DeserializeList<FileOverride>(record.RestoreOverridesJson))
+            {
+                Store.Current.FileOverrides.Add(overrideEntry);
+            }
+
+            Store.Save();
+        }
+
+        Cache.Invalidate(Path.Combine(ModsDir, restored.Package ?? ""));
+    }
+
+    private void RestoreTrashedFile(List<string> trashIds, string root, string relativeDestination)
+    {
+        if (string.IsNullOrWhiteSpace(relativeDestination))
+        {
+            return;
+        }
+
+        string destination = Paths.ResolveWithin(root, Paths.SafeRelative(relativeDestination));
+        foreach (string id in trashIds)
+        {
+            TrashEntry? entry = Trash.List().FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, id, StringComparison.Ordinal));
+            if (entry is null || entry.IsDirectory)
+            {
+                continue;
+            }
+
+            if (File.Exists(destination))
+            {
+                continue;
+            }
+
+            Trash.RestoreTo(entry, destination);
+            return;
+        }
+    }
+
+    private void UndoClearHistory(UndoRecord record)
+    {
+        HistoryDatabase restored = Deserialize<HistoryDatabase>(record.RestoreHistoryJson)
+            ?? new HistoryDatabase();
+
+        // Restore moved archives back under data/history.
+        foreach (string id in record.TrashIds)
+        {
+            TrashEntry? entry = Trash.List().FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, id, StringComparison.Ordinal));
+            if (entry is null || !entry.IsDirectory)
+            {
+                continue;
+            }
+
+            if (Directory.Exists(HistoryDir) && Directory.EnumerateFileSystemEntries(HistoryDir).Any())
+            {
+                break;
+            }
+
+            Trash.RestoreTo(entry, HistoryDir);
+        }
+
+        History.Current.Entries = restored.Entries;
+        History.Save();
+    }
+
+    private void UndoRepair(UndoRecord record)
+    {
+        string root = record.TargetDir;
+        ModRecord? mod = Get(record.ModId);
+
+        foreach (UndoFile file in record.Files)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+
+            string relative = Path.GetRelativePath(root, file.Destination);
+            string destination;
+            try
+            {
+                destination = Paths.ResolveWithin(root, relative);
+            }
+            catch (PackageException)
+            {
+                continue;
+            }
+
+            if (file.Existed)
+            {
+                if (File.Exists(file.Snapshot))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(file.Snapshot, destination, true);
+                }
+            }
+            else if (File.Exists(destination))
+            {
+                File.Delete(destination);
+            }
+
+            if (mod is not null && !string.IsNullOrEmpty(file.PriorInstalledHash))
+            {
+                string normalized = NormalizeRelative(relative);
+                InstalledFile? installed = mod.InstalledFiles.FirstOrDefault(candidate =>
+                    string.Equals(NormalizeRelative(candidate.Destination), normalized, StringComparison.OrdinalIgnoreCase));
+                if (installed is not null)
+                {
+                    installed.InstalledHash = file.PriorInstalledHash!;
+                }
+            }
+        }
+
+        if (mod is not null)
+        {
+            Store.Save();
+            Baselines.UpdateDeployedHashes(mod.Id, mod.InstalledFiles, record.TargetDir);
+        }
+    }
+
+    private void UndoCompact(UndoRecord record)
+    {
+        foreach (UndoFile file in record.Files)
+        {
+            string canonical = file.Snapshot;
+            string duplicate = file.Destination;
+            if (!File.Exists(canonical) || !File.Exists(duplicate))
+            {
+                continue;
+            }
+
+            // Copy the shared bytes to a fresh file, then move it over the hard link. Editing the
+            // restored duplicate no longer edits its former twin.
+            string staging = duplicate + ".undo-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var input = new FileStream(canonical, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    input.CopyTo(output);
+                    output.Flush(true);
+                }
+
+                File.Move(staging, duplicate, true);
+            }
+            finally
+            {
+                TryDelete(staging);
+            }
+        }
+    }
+
+    private void UndoDeploy(UndoRecord record)
+    {
+        ModRecord? mod = Get(record.ModId);
+        if (mod is not null && mod.Installed && !string.IsNullOrWhiteSpace(record.TargetDir))
+        {
+            Uninstall(mod, record.TargetDir);
+        }
+    }
+
+    private void UndoDeploySet(UndoRecord record)
+    {
+        foreach (string id in record.ModIds)
+        {
+            ModRecord? mod = Get(id);
+            if (mod is not null && mod.Installed && !string.IsNullOrWhiteSpace(record.TargetDir))
+            {
+                Uninstall(mod, record.TargetDir);
+            }
+        }
+    }
+
+    private void UndoProfileSwitch(UndoRecord record)
+    {
+        string root = record.TargetDir;
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        {
+            throw new InvalidOperationException("The target folder for this profile switch is gone.");
+        }
+
+        foreach (string id in record.ModIds)
+        {
+            ModRecord? deployed = Get(id);
+            if (deployed is not null && deployed.Installed)
+            {
+                Uninstall(deployed, root);
+            }
+        }
+
+        foreach (string id in record.RestoreInstalledIds)
+        {
+            ModRecord? mod = Get(id);
+            if (mod is null || mod.Installed)
+            {
+                continue;
+            }
+
+            bool enabled = mod.Enabled;
+            mod.Enabled = true;
+            try
+            {
+                InstallCore(mod, root, reuse: null, preflight: null);
+            }
+            finally
+            {
+                mod.Enabled = enabled;
+            }
+        }
+    }
+
+    private void UndoUnload(UndoRecord record)
+    {
+        ModRecord? mod = Get(record.ModId);
+        if (mod is null || mod.Installed || string.IsNullOrWhiteSpace(record.TargetDir))
+        {
+            return;
+        }
+
+        bool enabled = mod.Enabled;
+        mod.Enabled = true;
+        try
+        {
+            InstallCore(mod, record.TargetDir, reuse: null, preflight: null);
+        }
+        finally
+        {
+            mod.Enabled = enabled;
+        }
+    }
+
+    private void UndoReplace(UndoRecord record)
+    {
+        string root = record.TargetDir;
+
+        // Undo deployment first so the old package can be redeployed cleanly.
+        ModRecord? replacement = Get(record.ReplacementId);
+        if (replacement is not null)
+        {
+            if (replacement.Installed && !string.IsNullOrWhiteSpace(root))
+            {
+                Uninstall(replacement, root);
+            }
+
+            lock (_stateGate)
+            {
+                Store.Current.Mods.RemoveAll(candidate =>
+                    string.Equals(candidate.Id, replacement.Id, StringComparison.Ordinal));
+                Store.Current.FileOverrides.RemoveAll(overrideEntry =>
+                    string.Equals(overrideEntry.WinnerId, replacement.Id, StringComparison.Ordinal));
+                Store.Save();
+            }
+
+            // Move the replacement archive aside so it can be cleaned up without destroying data.
+            string replacementPackage = Path.Combine(ModsDir, replacement.Package);
+            if (File.Exists(replacementPackage))
+            {
+                try
+                {
+                    Trash.MoveFile("package", $"Removed replacement {replacement.Name}", replacementPackage, replacementPackage);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Warn($"The replacement archive could not be moved to trash: {exception.Message}");
+                }
+            }
+
+            Cache.Invalidate(replacementPackage);
+            Baselines.Remove(replacement.Id);
+        }
+
+        ModRecord? restored = Deserialize<ModRecord>(record.RestoreModJson);
+        if (restored is null)
+        {
+            throw new InvalidOperationException("The previous package record could not be read.");
+        }
+
+        // Put the old archive back in the library.
+        if (!string.IsNullOrWhiteSpace(record.RestoreArchive) && !string.IsNullOrWhiteSpace(record.OriginalPackage))
+        {
+            string source;
+            try
+            {
+                source = Paths.ResolveWithin(HistoryDir, record.RestoreArchive!);
+            }
+            catch (PackageException)
+            {
+                source = "";
+            }
+
+            string destination = Paths.ResolveWithin(ModsDir, Paths.SafeRelative(record.OriginalPackage!));
+            if (!string.IsNullOrEmpty(source) && File.Exists(source) && !File.Exists(destination))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Move(source, destination);
+            }
+        }
+
+        restored.Installed = false;
+        restored.InstalledFiles = new List<InstalledFile>();
+        restored.InstallId = null;
+        restored.LoadedAt = null;
+
+        lock (_stateGate)
+        {
+            if (Store.Current.Mods.All(candidate => candidate.Id != restored.Id))
+            {
+                Store.Current.Mods.Add(restored);
+            }
+
+            foreach (FileOverride overrideEntry in DeserializeList<FileOverride>(record.RestoreOverridesJson))
+            {
+                Store.Current.FileOverrides.Add(overrideEntry);
+            }
+
+            Store.Save();
+        }
+
+        Cache.Invalidate(Path.Combine(ModsDir, restored.Package));
+        Baselines.Remove(restored.Id);
+
+        if (record.WasInstalled && !string.IsNullOrWhiteSpace(root))
+        {
+            bool enabled = restored.Enabled;
+            restored.Enabled = true;
+            try
+            {
+                InstallCore(restored, root, reuse: null, preflight: null);
+            }
+            finally
+            {
+                restored.Enabled = enabled;
+            }
+        }
+    }
+
+    private void UndoRemoveProfile(UndoRecord record)
+    {
+        if (Profiles is null)
+        {
+            throw new InvalidOperationException("Profiles are not available in this data root.");
+        }
+
+        ModProfile? restored = Deserialize<ModProfile>(record.RestoreModJson);
+        if (restored is null)
+        {
+            throw new InvalidOperationException("The deleted profile could not be read.");
+        }
+
+        if (Profiles.Current.Profiles.All(candidate => candidate.Id != restored.Id))
+        {
+            Profiles.Current.Profiles.Add(restored);
+        }
+
+        Profiles.Save();
+    }
+
+    private void UndoRemoveScriptSet(UndoRecord record)
+    {
+        ScriptSet? restored = Deserialize<ScriptSet>(record.RestoreModJson);
+        if (restored is null)
+        {
+            throw new InvalidOperationException("The deleted script set could not be read.");
+        }
+
+        if (ScriptSetStore.Current.Sets.All(saved =>
+                !string.Equals(saved.Name, restored.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            ScriptSetStore.Current.Sets.Add(restored);
+        }
+
+        ScriptSetStore.Save();
+    }
+
+    private static void ApplyBudget(LoadSummary summary, TimeSpan elapsed, int total, long bytesProcessed)
+    {
+        PerformanceBudget budget = PerformanceBudget.Default;
+        var measure = new PerformanceMeasure(
+            "Deploy package set",
+            elapsed,
+            BytesProcessed: bytesProcessed,
+            FilesProcessed: total,
+            budget.DeployTimeout);
+        BudgetCheck check = PerformanceBudgetChecker.Check(measure, budget.MaxDeployedBytes, budget.MaxFilesPerOperation);
+        summary.BudgetWarnings.AddRange(check.Exceeded);
+    }
+
+    private static string NormalizeRelative(string path) =>
+        path.Replace('\\', '/').TrimEnd('/').Trim();
+
+    private static T? Deserialize<T>(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return default;
+        }
+
+        return System.Text.Json.JsonSerializer.Deserialize<T>(json, SafetyJson.Options);
+    }
+
+    private static List<T> DeserializeList<T>(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new List<T>();
+        }
+
+        return System.Text.Json.JsonSerializer.Deserialize<List<T>>(json, SafetyJson.Options) ?? new List<T>();
     }
 
     // ------------------------------------------------------------------ history

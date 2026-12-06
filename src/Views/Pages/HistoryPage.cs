@@ -11,6 +11,7 @@ namespace ViModManager.Views;
 public partial class MainWindow
 {
     private ComboBox? _historyRestorePicker;
+    private Button? _undoButton;
     private List<HistoryEntry> _historyRestorable = new();
 
     private Control BuildHistoryPage()
@@ -30,6 +31,13 @@ public partial class MainWindow
         controls.Children.Add(clear);
 
         body.Children.Add(controls);
+
+        // One-step undo for the last reversible action (deploy, unload, replace, repair, dedupe, clear log, remove).
+        var undoRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var undo = Ui.BusyBtn("Undo last action", UndoLastAsync, "chip", UndoTooltip());
+        undoRow.Children.Add(undo);
+        _undoButton = undo;
+        body.Children.Add(undoRow);
 
         var restoreRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _historyRestorePicker = new ComboBox
@@ -66,6 +74,7 @@ public partial class MainWindow
             : "No activity matches this filter.";
 
         _historyRestorable = entries.Where(entry => entry.CanRestore).Take(50).ToList();
+        UpdateUndoButton();
         if (_historyRestorePicker is null)
         {
             return;
@@ -77,6 +86,62 @@ public partial class MainWindow
             .ToList();
         _historyRestorePicker.SelectedIndex =
             selected >= 0 && selected < _historyRestorable.Count ? selected : -1;
+    }
+
+    private string UndoTooltip()
+    {
+        string? label = _viewModel.UndoLabel;
+        return label is null
+            ? "Nothing to undo"
+            : $"Reverse the last action: {label}";
+    }
+
+    private async Task UndoLastAsync()
+    {
+        if (_viewModel.UndoLabel is null)
+        {
+            await Dialogs.Info(this, "Nothing to undo", "There is no reversible action to undo.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(
+            this,
+            "Undo last action",
+            $"Reverse the last action?\n\n{_viewModel.UndoLabel}",
+            confirmText: "Undo");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        BeginBusy("Undoing…");
+        try
+        {
+            ViModManager.Core.UndoOutcome outcome = _viewModel.UndoLast();
+            RefreshAll();
+            RefreshHistory();
+            await Dialogs.Info(this, outcome.Success ? "Undone" : "Undo failed", outcome.Message);
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Undo failed", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
+            UpdateUndoButton();
+        }
+    }
+
+    private void UpdateUndoButton()
+    {
+        if (_undoButton is null)
+        {
+            return;
+        }
+
+        _undoButton.IsEnabled = _viewModel.UndoLabel is not null;
+        ToolTip.SetTip(_undoButton, UndoTooltip());
     }
 
     private async Task RestoreHistoryAsync()

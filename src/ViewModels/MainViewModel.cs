@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using ViModManager.Core;
@@ -67,8 +70,8 @@ public sealed class MainViewModel
     public Task<LoadOutcome> DeploySelectedAsync(ModRecord mod, string targetDir) =>
         Services.Deployment.DeploySelectedAsync(mod, targetDir);
 
-    public Task<LoadSummary> DeployAllAsync(string targetDir) =>
-        Services.Deployment.DeployAllAsync(targetDir);
+    public Task<LoadSummary> DeployAllAsync(string targetDir, IProgress<OperationProgress>? progress = null) =>
+        Services.Deployment.DeployAllAsync(targetDir, progress);
 
     public Task<int> UnloadAsync(ModRecord mod, string targetDir) =>
         Services.Deployment.UnloadAsync(mod, targetDir);
@@ -117,6 +120,8 @@ public sealed class MainViewModel
     public ModProfile SaveProfile(string name) => Services.Profiles.Save(name);
     public int ApplyProfile(ModProfile profile, string? targetDir = null) =>
         Services.Profiles.Apply(profile, targetDir);
+    public ProfileSwitchResult SwitchProfile(ModProfile profile, string? targetDir) =>
+        Services.Profiles.SwitchProfile(profile, targetDir);
     public ModpackDocument BuildModpack(string name, ModProfile? profile) =>
         Services.Profiles.BuildModpack(name, profile);
     public ModpackApplyResult ApplyModpack(ModpackDocument document) =>
@@ -124,4 +129,78 @@ public sealed class MainViewModel
     public void RenameProfile(ModProfile profile, string name) => Services.Profiles.Rename(profile, name);
     public void DeleteProfile(ModProfile profile) => Services.Profiles.Delete(profile);
     public void ClearHistory() => Services.Manager.ClearHistory();
+
+    // ---- safety: undo, trash, baseline drift ----
+    public string? UndoLabel => Services.Safety.UndoLabel;
+    public string? UndoKind => Services.Safety.UndoKind;
+    public UndoOutcome UndoLast() => Services.Safety.UndoLast();
+    public IReadOnlyList<TrashEntry> Trash() => Services.Safety.ListTrash();
+    public void RestoreTrash(TrashEntry entry) => Services.Safety.RestoreTrash(entry);
+    public void DeleteTrash(TrashEntry entry) => Services.Safety.DeleteTrash(entry);
+    public void EmptyTrash() => Services.Safety.EmptyTrash();
+    public BaselineDrift BaselineDrift(ModRecord mod, string targetDir) => Services.Safety.BaselineDrift(mod, targetDir);
+    public DiagnosticBundleResult CreateDiagnosticBundle() => Services.Safety.CreateDiagnosticBundle();
+
+    // ---- storage, tree baseline, collections, conflict explanations ----
+    public IReadOnlyList<ModStorageUsage> ModStorage() => Services.Manager.MeasureModStorage();
+    public TreeBaselineRecord? TreeBaselineFor(string targetDir) => Services.Manager.TreeBaselines.Find(targetDir);
+    public TreeBaselineRecord CaptureTreeBaseline(string targetDir) => Services.Manager.CaptureTreeBaseline(targetDir);
+    public TreeBaselineDiff VerifyTreeBaseline(string targetDir) => Services.Manager.VerifyTreeBaseline(targetDir);
+    public void RemoveTreeBaseline(string targetDir) => Services.Manager.RemoveTreeBaseline(targetDir);
+    public IReadOnlyList<PatchConflictNode> PatchConflicts() => Services.Manager.PatchConflicts();
+    public ConflictExplanation ExplainConflict(ConflictNode node) => ConflictExplainer.Explain(node, Services.Manager);
+    public ConflictExplanation ExplainPatchConflict(PatchConflictNode node) =>
+        ConflictExplainer.ExplainPatch(node, Services.Manager);
+    public CollectionResolution ResolveCollection(ModpackDocument document, string folder) =>
+        CollectionResolver.Resolve(document, folder);
+    public CollectionInstallResult InstallCollection(ModpackDocument document, string folder) =>
+        CollectionResolver.Install(Services.Manager, document, folder);
+
+    // ---- compatibility layer and ASI loader ----
+    public GameDetection DetectGame(string? folder) => Services.Game.Detect(folder);
+    public AsiLoaderStatus GameLoaderStatus(string? folder) => Services.Game.Inspect(folder);
+    public AsiLoaderInstallResult InstallGameLoader(string folder, AsiLoadMode mode) =>
+        Services.Game.Install(folder, mode);
+    public AsiLoaderRemoveResult RemoveGameLoader(string folder) => Services.Game.Remove(folder);
+    public void SetGameLoaderMode(string folder, AsiLoadMode mode) => Services.Game.SetMode(folder, mode);
+    public string GameLoaderLog(string folder, int lines = 40) => Services.Game.ReadLogTail(folder, lines);
+    public GamePreflightReport GamePreflight(string? folder) => Services.Game.PreflightReport(folder);
+    public bool GameRunning(string? folder) => Services.Game.IsGameRunning(folder);
+    public GameLaunchResult LaunchGame(string folder) => Services.Game.Launch(folder);
+    public IReadOnlyList<AsiPluginInfo> GamePlugins(string? folder) => Services.Game.ScanPlugins(folder);
+    public AsiLogSummary GameLogSummary(string? folder) => Services.Game.ReadLogSummary(folder);
+    public bool GameChangedSinceLastSession(string? folder) => Services.Game.GameChangedSinceLastSession(folder);
+    public GameFingerprint? GameFingerprint(string? folder) => Services.Game.Fingerprint(folder);
+    public GameBuildRecord? GameBuild(string? folder) => Services.GameBuilds?.Match(GameFingerprint(folder));
+    public void LabelGameBuild(string folder, string label)
+    {
+        GameFingerprint fingerprint = GameFingerprint(folder)
+            ?? throw new InvalidOperationException("The game executable could not be identified.");
+        Services.GameBuilds?.Record(fingerprint, label);
+    }
+
+    public IReadOnlyList<ModGameCompatibility> GameCompatibility(string? folder) =>
+        Services.GameBuilds?.Compatibility(Mods, GameBuild(folder)?.Label)
+        ?? Array.Empty<ModGameCompatibility>();
+
+    // ---- mod updates (explicit, from a saved source link) ----
+    public Task<LinkUpdate> CheckModUpdateAsync(ModRecord mod) => Services.ModUpdates.CheckAsync(mod);
+
+    public Task<ModUpdateResult> UpdateModAsync(
+        ModRecord mod,
+        string? targetDir,
+        IProgress<FetchProgress>? progress = null) =>
+        Services.ModUpdates.UpdateAsync(mod, targetDir, progress);
+    public DependencyPlan DependencyPlanFor(ModRecord mod) =>
+        DependencyResolver.Resolve(new[] { mod }, Mods);
+    public AsiConfig GameConfig(string? folder) => Services.Game.ReadConfig(folder);
+    public void SaveGameLoaderConfig(string folder, bool safeMode, int delayMs) =>
+        Services.Game.SaveConfigSettings(folder, safeMode, delayMs);
+    public IReadOnlyList<string> GameLoadOrder(string? folder) => Services.Game.ReadLoadOrder(folder);
+    public void SaveGameLoadOrder(string folder, IEnumerable<string> names) =>
+        Services.Game.SaveLoadOrder(folder, names);
+    public IReadOnlyList<GameSessionRecord> GameSessions(string folder) =>
+        Services.GameSessions?.List()
+            .Where(record => string.Equals(record.Folder, Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
+            .ToList() ?? new List<GameSessionRecord>();
 }

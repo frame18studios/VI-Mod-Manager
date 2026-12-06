@@ -60,7 +60,24 @@ internal static class Ui
             ToolTip.SetTip(button, tip);
         }
 
-        button.Click += (_, _) => click();
+        // Accessibility: every action is keyboard-focusable and named for screen readers.
+        button.IsTabStop = true;
+        AutomationProperties.SetName(button, text);
+        AutomationProperties.SetHelpText(button, tip ?? text);
+
+        button.Click += (_, _) =>
+        {
+            try
+            {
+                click();
+            }
+            catch (Exception exception)
+            {
+                // A synchronous click handler must not take down the window.
+                ViModManager.Core.AppLog.Error($"Button action '{text}' failed.", exception);
+            }
+        };
+
         return button;
     }
 
@@ -73,6 +90,10 @@ internal static class Ui
         {
             ToolTip.SetTip(button, tip);
         }
+
+        button.IsTabStop = true;
+        AutomationProperties.SetName(button, text);
+        AutomationProperties.SetHelpText(button, tip ?? text);
 
         button.Click += async (_, _) =>
         {
@@ -126,9 +147,22 @@ internal static class Ui
         var button = new Button { Content = text };
         AddClasses(button, "icon " + classes);
         ToolTip.SetTip(button, tip);
+        button.IsTabStop = true;
+        // Screen-reader name must describe the action, not just the glyph.
         AutomationProperties.SetName(button, tip);
         AutomationProperties.SetHelpText(button, tip);
-        button.Click += (_, _) => click();
+        button.Click += (_, _) =>
+        {
+            try
+            {
+                click();
+            }
+            catch (Exception exception)
+            {
+                ViModManager.Core.AppLog.Error($"Icon action '{tip}' failed.", exception);
+            }
+        };
+
         return button;
     }
 
@@ -219,25 +253,38 @@ internal static class Ui
         Orientation = Orientation.Horizontal,
     };
 
-    public static TextBox Field(string watermark, string? text = null) => new()
+    public static TextBox Field(string watermark, string? text = null)
     {
-        Watermark = watermark,
-        Text = text ?? "",
-    };
+        var field = new TextBox
+        {
+            Watermark = watermark,
+            Text = text ?? "",
+            IsTabStop = true,
+        };
+        AutomationProperties.SetName(field, watermark);
+        return field;
+    }
 
-    public static TextBox Readout(string watermark, double height = 480) => new()
+    public static TextBox Readout(string watermark, double height = 480)
     {
-        IsReadOnly = true,
-        AcceptsReturn = true,
-        TextWrapping = TextWrapping.NoWrap,
-        Classes = { "readout" },
-        Height = height,
-        Watermark = watermark,
-    };
+        var readout = new TextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            Classes = { "readout" },
+            Height = height,
+            Watermark = watermark,
+            IsTabStop = true,
+        };
+        AutomationProperties.SetName(readout, watermark);
+        return readout;
+    }
 
     public static TextBox Search(string watermark, Action<string> changed)
     {
-        var box = new TextBox { Watermark = watermark };
+        var box = new TextBox { Watermark = watermark, IsTabStop = true };
+        AutomationProperties.SetName(box, watermark);
         box.TextChanged += (_, _) => changed(box.Text ?? "");
         return box;
     }

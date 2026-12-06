@@ -145,6 +145,47 @@ public sealed class IncrementalReplaceTests : IDisposable
         Assert.Equal(2, second.InstalledFiles.Count);
     }
 
+    [Fact]
+    public void AReplacementArchiveTransfersOnlyChangedBlocks()
+    {
+        ModManager manager = NewManager();
+        string target = Target();
+        // Keep every byte in the two-byte UTF-8 range so a same-length edit keeps block offsets.
+        var random = new Random(9);
+        byte[] original = new byte[512 * 1024];
+        for (int index = 0; index < original.Length; index++)
+        {
+            original[index] = (byte)(128 + random.Next(128));
+        }
+
+        byte[] updated = original.ToArray();
+        for (int index = 150_000; index < 154_096; index++)
+        {
+            updated[index] = (byte)(128 + random.Next(128));
+        }
+
+        string stale = Encoding.Latin1.GetString(original);
+        string current = Encoding.Latin1.GetString(updated);
+        var (first, _) = manager.ImportPackage(
+            Package("large-v1", CompressionLevel.NoCompression, ("payload.bin", stale)));
+        manager.Install(first, target);
+
+        ModRecord second = manager.ReplacePackage(
+            first,
+            Package("large-v2", CompressionLevel.NoCompression, ("payload.bin", current)),
+            target);
+
+        PackageTransferResult? transfer = manager.LastPackageTransfer;
+        Assert.NotNull(transfer);
+        Assert.True(transfer!.UsedDelta, transfer.Fallback);
+        Assert.True(transfer.BytesTransferred < transfer.FullBytes);
+        string stored = Path.Combine(manager.ModsDir, second.Package);
+        Assert.Equal(second.Sha256, Hashing.Sha256File(stored));
+        Assert.Equal(
+            Encoding.UTF8.GetBytes(current),
+            File.ReadAllBytes(Path.Combine(target, "payload.bin")));
+    }
+
     private string Target()
     {
         string target = Path.Combine(_root, "target-" + Guid.NewGuid().ToString("N"));
@@ -163,7 +204,13 @@ public sealed class IncrementalReplaceTests : IDisposable
             Path.Combine(_root, "backups"));
     }
 
-    private string Package(string stem, params (string Name, string Body)[] files)
+    private string Package(string stem, params (string Name, string Body)[] files) =>
+        Package(stem, CompressionLevel.Optimal, files);
+
+    private string Package(
+        string stem,
+        CompressionLevel level,
+        params (string Name, string Body)[] files)
     {
         string manifest = "{\"id\":\"replace-me\",\"name\":\"Replace Me\",\"version\":\"1.0.0\","
             + "\"files\":["
@@ -182,7 +229,7 @@ public sealed class IncrementalReplaceTests : IDisposable
         foreach (var (name, body) in files)
         {
             using var writer = new StreamWriter(
-                archive.CreateEntry(name).Open(), new UTF8Encoding(false));
+                archive.CreateEntry(name, level).Open(), new UTF8Encoding(false));
             writer.Write(body);
         }
 

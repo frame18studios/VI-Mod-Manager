@@ -55,4 +55,20 @@ public sealed class DeploymentPlan
     public int ReplaceCount => Entries.Count(entry => entry.Action == "replace");
     public int KeepCount => Entries.Count(entry => entry.Action == "keep");
     public bool CanDeploy => Blockers.Count == 0;
+
+    private static readonly HashSet<string> ScriptExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".lua", ".asi", ".cs", ".vb", ".js", ".py", ".bat", ".cmd", ".ps1",
+    };
+
+    /// <summary>Files that will replace bytes already in the target folder.</summary>
+    public int ReplacesExistingCount => Entries.Count(entry => entry.Action == "replace");
+
+    /// <summary>Entries that add a script-like file; metadata only, nothing is ever executed.</summary>
+    public int ScriptFileCount => Entries.Count(entry =>
+    {
+        string destination = entry.Destination;
+        int dot = destination.LastIndexOf('.');
+        return dot >= 0 && ScriptExtensions.Contains(destination[dot..]);
+    });
 }

@@ -91,13 +91,13 @@ public sealed class V03IntegrationTests : IDisposable
         ModManager manager = NewManager();
         var (mod, _) = manager.ImportPackage(Package("guarded", null, ("payload.bin", "data")));
         string target = Target();
-        manager.RunningProcessProbe = () => new[] { Path.Combine(target, "game_scarlett_master.exe") };
+        manager.RunningProcessProbe = () => new[] { Path.Combine(target, "runner-process.exe") };
 
         DeploymentPlan plan = manager.BuildPlan(mod, target);
 
         Assert.False(plan.CanDeploy);
         Assert.Contains(plan.Blockers, blocker =>
-            blocker.Contains("Close game_scarlett_master.exe", StringComparison.OrdinalIgnoreCase));
+            blocker.Contains("Close runner-process.exe", StringComparison.OrdinalIgnoreCase));
 
         Assert.Throws<PackageException>(() => manager.Install(mod, target));
         Assert.False(File.Exists(Path.Combine(target, "payload.bin")));
@@ -208,18 +208,6 @@ public sealed class V03IntegrationTests : IDisposable
         settings.MaxDownloadMb = 1;
         settings.Normalize();
         Assert.Equal(AppSettings.MinDownloadMb, settings.MaxDownloadMb);
-    }
-
-    [Fact]
-    public void InstallHintRecognizesTheCurrentExternalRunnerExecutable()
-    {
-        string target = Target();
-        File.WriteAllText(Path.Combine(target, "game_scarlett_master.exe"), "not executed");
-
-        var hint = Assert.Single(GameLocator.InspectFolder(target));
-
-        Assert.Contains("Xbox build via external runner", hint.Edition, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("Selected folder", hint.Source);
     }
 
     private ModManager NewManager()

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -36,13 +35,13 @@ public sealed class TargetIntelligenceTests : IDisposable
     {
         string target = Path.Combine(_root, "target");
         Directory.CreateDirectory(target);
-        string processPath = Path.Combine(target, "GTA5.exe");
+        string processPath = Path.Combine(target, "application.exe");
 
         TargetGuardResult result = TargetGuard.Check(target, new[] { processPath });
 
         Assert.False(result.Allowed);
-        Assert.Contains("GTA5.exe", result.Processes);
-        Assert.Contains("Close GTA5.exe before deploying — it is running from the target folder.", result.Message);
+        Assert.Contains("application.exe", result.Processes);
+        Assert.Contains("Close application.exe before deploying — it is running from the target folder.", result.Message);
     }
 
     [Fact]
@@ -55,7 +54,7 @@ public sealed class TargetIntelligenceTests : IDisposable
 
         TargetGuardResult result = TargetGuard.Check(
             target,
-            new[] { Path.Combine(elsewhere, "GTA5.exe") });
+            new[] { Path.Combine(elsewhere, "application.exe") });
 
         Assert.True(result.Allowed);
         Assert.Empty(result.Processes);
@@ -69,7 +68,7 @@ public sealed class TargetIntelligenceTests : IDisposable
         Directory.CreateDirectory(target);
         Directory.CreateDirectory(sibling);
 
-        TargetGuardResult result = TargetGuard.Check(target, new[] { Path.Combine(sibling, "GTA5.exe") });
+        TargetGuardResult result = TargetGuard.Check(target, new[] { Path.Combine(sibling, "application.exe") });
 
         Assert.True(result.Allowed);
         Assert.Empty(result.Processes);
@@ -145,37 +144,4 @@ public sealed class TargetIntelligenceTests : IDisposable
         }
     }
 
-    [Fact]
-    public void GameLocatorReturnsEmptyWhenEnvironmentPathsDoNotExist()
-    {
-        string missing = Path.Combine(_root, "missing-" + Guid.NewGuid().ToString("N"));
-        string[] names =
-        {
-            "ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA", "PROGRAMDATA",
-        };
-
-        var original = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (string name in names)
-        {
-            original[name] = Environment.GetEnvironmentVariable(name);
-        }
-
-        try
-        {
-            foreach (string name in names)
-            {
-                Environment.SetEnvironmentVariable(name, missing);
-            }
-
-            Assert.Null(Record.Exception(() => GameLocator.FindInstalls()));
-            Assert.Empty(GameLocator.FindInstalls());
-        }
-        finally
-        {
-            foreach (string name in names)
-            {
-                Environment.SetEnvironmentVariable(name, original[name]);
-            }
-        }
-    }
 }

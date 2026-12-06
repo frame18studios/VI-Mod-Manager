@@ -498,10 +498,27 @@ public partial class MainWindow
             }
         }
 
+        // The bulk path already reports per-package progress; surface it instead of leaving the
+        // header bar indeterminate for the whole deployment.
+        var progress = new Progress<OperationProgress>(report =>
+        {
+            if (report.Total > 0)
+            {
+                _busyBar.IsIndeterminate = false;
+                _busyBar.Value = report.Fraction * 100;
+                _busyText.Text = $"{report.Message} · {report.Current}/{report.Total}"
+                    + (report.EstimatedRemaining is { } eta ? $" · {Eta(eta)}" : "");
+            }
+            else
+            {
+                _busyText.Text = report.Message;
+            }
+        });
+
         BeginBusy("Deploying enabled packages…");
         try
         {
-            LoadSummary summary = await _viewModel.DeployAllAsync(targetDir);
+            LoadSummary summary = await _viewModel.DeployAllAsync(targetDir, progress);
             RefreshAll();
             var lines = new List<string> { $"{summary.Loaded.Count} mod(s) loaded in order." };
             if (summary.Skipped.Count > 0)
@@ -526,6 +543,11 @@ public partial class MainWindow
             EndBusy();
         }
     }
+
+    private static string Eta(TimeSpan remaining) =>
+        remaining.TotalSeconds < 1 ? "<1s"
+        : remaining.TotalSeconds < 60 ? $"{remaining.TotalSeconds:0}s"
+        : $"{remaining.TotalMinutes:0.#}m";
 
     private async Task UnloadAllAsync()
     {
@@ -601,6 +623,100 @@ public partial class MainWindow
         {
             EndBusy();
         }
+    }
+
+    private async Task CheckModUpdateAsync(ModRecord mod)
+    {
+        BeginBusy($"Checking {mod.Name}…");
+        try
+        {
+            LinkUpdate update = await _viewModel.CheckModUpdateAsync(mod);
+            await Dialogs.Info(this, "Update check",
+                $"{update.Status}: {update.Detail}\n\n{update.Url}");
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Update check failed", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private async Task UpdateModAsync(ModRecord mod)
+    {
+        string? targetDir = null;
+        if (mod.Installed)
+        {
+            targetDir = await TargetDirOrWarnAsync();
+            if (targetDir is null)
+            {
+                return;
+            }
+        }
+
+        bool confirmed = await Dialogs.Confirm(
+            this,
+            "Update from source",
+            $"Check the saved source link for {mod.Name} and replace the package if it changed?\n\n"
+            + "The old package is kept for one-step undo. Nothing is uploaded.",
+            confirmText: "Check and update");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        BeginBusy($"Updating {mod.Name}…");
+        try
+        {
+            ModUpdateResult result = await _viewModel.UpdateModAsync(mod, targetDir);
+            RefreshAll();
+            await Dialogs.Info(this, "Update", result.Message);
+        }
+        catch (Exception exception) when (
+            exception is PackageException or IOException or UnauthorizedAccessException
+                or InvalidOperationException or System.Net.Http.HttpRequestException)
+        {
+            await Dialogs.Info(this, "Update failed", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private async Task ResolveDependenciesAsync(ModRecord mod)
+    {
+        DependencyPlan plan = _viewModel.DependencyPlanFor(mod);
+        var lines = new List<string>();
+        if (plan.Ordered.Count > 0)
+        {
+            lines.Add("Deploy order: " + string.Join(" -> ", plan.Ordered.Select(item => item.Name)));
+        }
+
+        if (plan.ToDeploy.Count > 0)
+        {
+            lines.Add("Not deployed: " + string.Join(", ", plan.ToDeploy.Select(item => item.Name)));
+        }
+
+        if (plan.Missing.Count > 0)
+        {
+            lines.Add("Missing from the library: " + string.Join(", ", plan.Missing));
+        }
+
+        if (plan.Disabled.Count > 0)
+        {
+            lines.Add("Disabled dependencies: " + string.Join(", ", plan.Disabled));
+        }
+
+        if (plan.Cycles.Count > 0)
+        {
+            lines.Add("Dependency cycle: " + string.Join(", ", plan.Cycles));
+        }
+
+        await Dialogs.Info(this, "Dependencies",
+            lines.Count == 0 ? "No declared dependencies." : string.Join("\n", lines));
     }
 
     private async Task RenameAsync(ModRecord mod)
@@ -789,7 +905,13 @@ public partial class MainWindow
 
     private void SaveTarget()
     {
-        _services.Settings.Current.TargetPath = _targetPath.Text?.Trim() ?? "";
+        string path = _targetPath.Text?.Trim() ?? "";
+        _services.Settings.Current.TargetPath = path;
+        if (path.Length > 0)
+        {
+            _services.Settings.Current.RememberTarget(path);
+        }
+
         _services.Settings.Save();
         RefreshTarget();
     }
@@ -833,6 +955,63 @@ public partial class MainWindow
         catch (Exception exception)
         {
             await Dialogs.Info(this, "Could not apply profile", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private async Task SwitchProfileAsync(ModProfile profile)
+    {
+        string? targetDir = await TargetDirOrWarnAsync();
+        if (targetDir is null)
+        {
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(
+            this,
+            "Switch profile",
+            $"Apply \u201c{profile.Name}\u201d and make the target match it?\n\n"
+            + "Packages this profile disables are unloaded; enabled packages that are not deployed are added. "
+            + "Packages that already match are left untouched.",
+            "Switch");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        BeginBusy($"Switching to {profile.Name}\u2026");
+        try
+        {
+            ProfileSwitchResult result = await Task.Run(() => _viewModel.SwitchProfile(profile, targetDir));
+            RefreshAll();
+
+            var lines = new List<string>
+            {
+                $"{result.Deployed.Count} deployed | {result.Unloaded.Count} unloaded | "
+                + $"{result.Unchanged.Count} unchanged | {result.ConfigsApplied} value set(s) restored.",
+            };
+            if (result.Skipped.Count > 0)
+            {
+                lines.Add("\nSkipped:\n" + string.Join("\n",
+                    result.Skipped.Take(6).Select(item => $"- {item.Name}: {item.Why}")));
+            }
+
+            if (result.Failed.Count > 0)
+            {
+                lines.Add("\nFailed:\n" + string.Join("\n",
+                    result.Failed.Take(6).Select(item => $"- {item.Name}: {item.Why}")));
+            }
+
+            await Dialogs.Info(this,
+                result.Failed.Count > 0 ? "Switched with problems" : "Profile switched",
+                string.Join("\n", lines));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not switch profile", exception.Message);
         }
         finally
         {

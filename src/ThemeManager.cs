@@ -30,6 +30,7 @@ public static class ThemeManager
         new("Verdant", "Forest & lime", "#34d399", "#a3e635", "#07110d", "#0c1913", "#12241a", "#f0fdf6", "#95b8a6"),
         new("Rosewood", "Muted wine & blush", "#f43f5e", "#fb923c", "#120a0d", "#1a1015", "#24161d", "#fdf2f5", "#c2a2ae"),
         new("Paper", "Warm ivory light theme", "#c83b74", "#7c3aed", "#f2eef1", "#fbf8fa", "#ffffff", "#1e1720", "#6e6170"),
+        new("High contrast", "Black, white and focus yellow", "#ffe14d", "#7ee787", "#000000", "#0b0b0b", "#141414", "#ffffff", "#d6d6d6"),
     };
 
     public static readonly string[] CornerStyles = { "Sharp", "Balanced", "Rounded", "Soft" };

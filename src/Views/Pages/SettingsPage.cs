@@ -49,7 +49,9 @@ public partial class MainWindow
     private TextBlock _downloadLimitLabel = null!;
     private StackPanel _recentLinksPanel = null!;
     private TextBlock _dedupeInfo = null!;
+    private StackPanel _storageLedgerPanel = null!;
     private TextBlock _adapterInfo = null!;
+    private TextBlock _trashInfo = null!;
     private bool _suppressSettingEvents;
     private int _settingsTabIndex;
 
@@ -423,7 +425,7 @@ public partial class MainWindow
 
         var (queueCard, queueBody) = SectionCard("Keyboard");
         queueBody.Children.Add(Ui.Muted(
-            "Ctrl+K jump · Ctrl+F search · Ctrl+D or F5 deploy · Ctrl+1…8 pages", true, 11.5));
+            "Ctrl+K jump · Ctrl+F search · Ctrl+D or F5 deploy · Ctrl+1…0 pages · Ctrl+Z undo", true, 11.5));
         root.Children.Add(queueCard);
 
         return root;
@@ -642,12 +644,54 @@ public partial class MainWindow
             + $"· payload cache {PackageFetcher.FormatBytes(usage.PayloadBytes)}",
             true, 11.5));
 
+        // Disk-space guard context: the deploy plan already blocks when free space is short.
+        string targetPath = _services.Settings.Current.TargetPath.Trim();
+        var space = new List<string>();
+        if (targetPath.Length > 0 && Directory.Exists(targetPath))
+        {
+            try
+            {
+                space.Add($"target {PackageFetcher.FormatBytes(_services.Manager.FreeSpaceProbe(targetPath))} free");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // A volume that cannot be queried is simply not shown.
+            }
+        }
+
+        if (Directory.Exists(_services.BackupsDir))
+        {
+            try
+            {
+                space.Add($"backups {PackageFetcher.FormatBytes(_services.Manager.FreeSpaceProbe(_services.BackupsDir))} free");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Ignore an unqueryable volume.
+            }
+        }
+
+        if (space.Count > 0)
+        {
+            storageBody.Children.Add(Ui.Muted(string.Join(" · ", space) + " (deploy blocks when short)", true, 11));
+        }
+
         var settingsRow = new WrapPanel();
         settingsRow.Children.Add(Spaced(Ui.Btn("Open settings file", () =>
             OpenFolderInExplorer(Path.GetDirectoryName(_services.Settings.FilePath) ?? _services.Root),
             "ghost chip", "Show data/settings.json in File Explorer")));
         storageBody.Children.Add(settingsRow);
         root.Children.Add(storageCard);
+
+        var (ledgerCard, ledgerBody) = SectionCard("Package storage");
+        ledgerBody.Children.Add(Ui.Muted(
+            "Where each package's bytes are: the archive, the deployed files and its backups. Read-only estimate; backups are shared per original file.",
+            true, 11));
+        _storageLedgerPanel = Ui.VStack(4);
+        ledgerBody.Children.Add(_storageLedgerPanel);
+        ledgerBody.Children.Add(Spaced(Ui.Btn("Refresh ledger", RefreshStorageLedger, "ghost chip")));
+        root.Children.Add(ledgerCard);
+        RefreshStorageLedger();
 
         var (dedupeCard, dedupeBody) = SectionCard("Library deduplication");
         dedupeBody.Children.Add(ToggleRow("Allow hard-link dedupe",
@@ -669,6 +713,86 @@ public partial class MainWindow
             true, 10.5));
         root.Children.Add(dedupeCard);
 
+        var (trashCard, trashBody) = SectionCard("Recycle bin");
+        _trashInfo = Ui.Muted("Checking…", true, 11.5);
+        trashBody.Children.Add(_trashInfo);
+
+        var retentionBox = new TextBox
+        {
+            Text = _services.Settings.Current.TrashRetentionDays.ToString(),
+            Width = 92,
+            Watermark = "0",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var retentionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        retentionRow.Children.Add(Ui.Muted("Keep items for days (0 = never auto-expire)", true, 11.5));
+        Grid.SetColumn(retentionBox, 1);
+        retentionRow.Children.Add(retentionBox);
+        trashBody.Children.Add(retentionRow);
+
+        var maxItemsBox = new TextBox
+        {
+            Text = _services.Settings.Current.TrashMaxItems.ToString(),
+            Width = 92,
+            Watermark = "0",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var maxItemsRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        maxItemsRow.Children.Add(Ui.Muted("Maximum items (0 = unlimited)", true, 11.5));
+        Grid.SetColumn(maxItemsBox, 1);
+        maxItemsRow.Children.Add(maxItemsBox);
+        trashBody.Children.Add(maxItemsRow);
+
+        void SaveTrashPolicy()
+        {
+            if (!int.TryParse(retentionBox.Text, out int retentionDays)
+                || !int.TryParse(maxItemsBox.Text, out int maxItems))
+            {
+                retentionBox.Text = _services.Settings.Current.TrashRetentionDays.ToString();
+                maxItemsBox.Text = _services.Settings.Current.TrashMaxItems.ToString();
+                return;
+            }
+
+            var settings = _services.Settings.Current;
+            settings.TrashRetentionDays = Math.Clamp(retentionDays, 0, 3650);
+            settings.TrashMaxItems = Math.Clamp(maxItems, 0, 10000);
+            retentionBox.Text = settings.TrashRetentionDays.ToString();
+            maxItemsBox.Text = settings.TrashMaxItems.ToString();
+            _services.Settings.Save();
+            _services.Manager.PruneTrash(settings.TrashRetentionDays, settings.TrashMaxItems);
+            RefreshTrashSummary();
+        }
+
+        retentionBox.LostFocus += (_, _) => SaveTrashPolicy();
+        maxItemsBox.LostFocus += (_, _) => SaveTrashPolicy();
+        retentionBox.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Enter)
+            {
+                SaveTrashPolicy();
+                args.Handled = true;
+            }
+        };
+        maxItemsBox.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Enter)
+            {
+                SaveTrashPolicy();
+                args.Handled = true;
+            }
+        };
+        trashBody.Children.Add(Ui.Muted(
+            "Changing these limits can permanently remove old recycle-bin contents.", true, 10.5));
+
+        var trashRow = new WrapPanel();
+        trashRow.Children.Add(Spaced(Ui.Btn("Refresh", RefreshTrashSummary, "ghost chip")));
+        trashRow.Children.Add(Spaced(Ui.BusyBtn("Empty trash", EmptyTrashAsync, "danger chip")));
+        trashBody.Children.Add(trashRow);
+        trashBody.Children.Add(Ui.Muted(
+            "Removed packages, a cleared activity log, and repair/dedupe snapshots are moved here, not deleted. "
+            + "Emptying the bin is permanent.", true, 10.5));
+        root.Children.Add(trashCard);
+
         var (adapterCard, adapterBody) = SectionCard("Opaque adapters");
         _adapterInfo = Ui.Muted("Loading…", true, 11.5);
         adapterBody.Children.Add(_adapterInfo);
@@ -684,6 +808,12 @@ public partial class MainWindow
         logBody.Children.Add(Ui.Kicker(AppInfo.DisplayVersion + " · " + AppInfo.Channel));
         logBody.Children.Add(Ui.Muted(AppInfo.SigningStatus, true, 11.5));
         logBody.Children.Add(Ui.Rule(6, 4));
+        // Local-only diagnostics bundle for support; nothing is uploaded.
+        var diagRow = new WrapPanel();
+        diagRow.Children.Add(Spaced(Ui.BusyBtn("Create diagnostics bundle", CreateDiagnosticsBundleAsync, "chip",
+            "Local ZIP of logs + a redacted snapshot; nothing is uploaded")));
+        logBody.Children.Add(diagRow);
+
         var logRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _logPathText = Ui.Mono(AppLog.FilePath ?? "Logging is not configured.", true);
         logRow.Children.Add(Ui.Inset(_logPathText, new Thickness(14, 11)));
@@ -712,7 +842,59 @@ public partial class MainWindow
 
         RefreshDuplicateSummary();
         RefreshAdapterSummary();
+        RefreshTrashSummary();
         return root;
+    }
+
+    private async Task CreateDiagnosticsBundleAsync()
+    {
+        try
+        {
+            ViModManager.Core.DiagnosticBundleResult result = await Task.Run(() => _viewModel.CreateDiagnosticBundle());
+            await Dialogs.Info(this, "Diagnostics bundle created",
+                $"Local-only ZIP created (no upload).\n\n{result.Path}\n\n{result.Included.Count} file(s) · {PackageFetcher.FormatBytes(result.Bytes)}");
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Diagnostics failed", exception.Message);
+        }
+    }
+
+    private void RefreshTrashSummary()
+    {
+        if (_trashInfo is null)
+        {
+            return;
+        }
+
+        var entries = _viewModel.Trash();
+        long bytes = entries.Sum(entry => entry.Bytes);
+        _trashInfo.Text = entries.Count == 0
+            ? "Recycle bin is empty."
+            : $"{entries.Count} item(s) · about {PackageFetcher.FormatBytes(bytes)}";
+    }
+
+    private async Task EmptyTrashAsync()
+    {
+        if (_viewModel.Trash().Count == 0)
+        {
+            await Dialogs.Info(this, "Recycle bin", "The recycle bin is already empty.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(
+            this,
+            "Empty recycle bin",
+            "Permanently delete everything in the recycle bin? This cannot be undone.",
+            confirmText: "Empty", danger: true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _viewModel.EmptyTrash();
+        RefreshAll();
+        RefreshTrashSummary();
     }
 
     private void RefreshAdapterSummary()
@@ -729,6 +911,54 @@ public partial class MainWindow
         {
             _adapterInfo.Text += $"\n  {adapter.DisplayName}: {string.Join(", ", adapter.Extensions)}";
         }
+    }
+
+    private void RefreshStorageLedger()
+    {
+        if (_storageLedgerPanel is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_storageLedgerPanel);
+        IReadOnlyList<ModStorageUsage> usage = _services.Manager.MeasureModStorage();
+        if (usage.Count == 0)
+        {
+            _storageLedgerPanel.Children.Add(Ui.Muted("No packages in the library.", true, 11));
+            return;
+        }
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
+        header.Children.Add(Ui.Muted("Package", true, 10.5));
+        AddLedgerCell(header, "Archive", 1);
+        AddLedgerCell(header, "Deployed", 2);
+        AddLedgerCell(header, "Backups", 3);
+        AddLedgerCell(header, "Total", 4);
+        _storageLedgerPanel.Children.Add(header);
+
+        foreach (ModStorageUsage item in usage.Take(12))
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
+            row.Children.Add(Ui.Text(item.Name, null, false, 11.5));
+            AddLedgerCell(row, PackageFetcher.FormatBytes(item.ArchiveBytes), 1);
+            AddLedgerCell(row, PackageFetcher.FormatBytes(item.DeployedBytes), 2);
+            AddLedgerCell(row, PackageFetcher.FormatBytes(item.BackupBytes), 3);
+            AddLedgerCell(row, PackageFetcher.FormatBytes(item.TotalBytes), 4);
+            _storageLedgerPanel.Children.Add(row);
+        }
+
+        _storageLedgerPanel.Children.Add(Ui.Muted(
+            $"{usage.Count} package(s) · {PackageFetcher.FormatBytes(usage.Sum(item => item.TotalBytes))} tracked.",
+            true, 10.5));
+    }
+
+    private static void AddLedgerCell(Grid row, string text, int column)
+    {
+        var cell = Ui.Mono(text, true);
+        cell.HorizontalAlignment = HorizontalAlignment.Right;
+        cell.Margin = new Thickness(14, 0, 0, 0);
+        Grid.SetColumn(cell, column);
+        row.Children.Add(cell);
     }
 
     private void RefreshDuplicateSummary()

@@ -13,6 +13,12 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Headless commands (doctor, list, verify, diagnostics) never open a window.
+        if (Cli.TryRun(args))
+        {
+            return;
+        }
+
         HasProtocolRequest = UriProtocol.TryParseInstall(args, out string? url);
         if (HasProtocolRequest && url is not null)
         {

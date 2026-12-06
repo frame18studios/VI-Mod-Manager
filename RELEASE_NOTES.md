@@ -1,3 +1,20 @@
+# VI Mod Manager - v1.0
+
+v1.0 is the stable release. It includes the v0.5 feature set plus the data-safety contract, game integration, release tooling and CLI described below.
+
+## Highlights
+
+- **Versioned data root** - every app-data JSON document uses a `{ "schemaVersion": 1, "data": ... }` envelope. v0.3-v0.5 roots are read as schema 0 and migrated on save; a newer root is refused with a blocking message and never overwritten.
+- **Baseline drift detection** - original target bytes are recorded per package and target; unload/restore is blocked when a file changed outside the manager.
+- **Trash and one-step undo** - removed packages and cleared logs move to `data/trash`; the last reversible action can be undone; emptying the bin is explicit.
+- **Game integration** - detect Darner, install the ASI loader from source, probe/load modes, safe mode, load order, plugin inventory, log summary, explicit launch, session records and build labels. Loading `.asi` runs native code inside the game: offline, own copy, opt-in, no anti-cheat or DRM bypass.
+- **Release tooling** - local diagnostics bundle, progress/ETA, performance budget, checksum packaging, signing verification and `vimm release-check`.
+- **CLI** - read-only checks plus collections, delta, tree, saves and release-check commands.
+- **Updates and dependencies** - saved source links can be checked and, after confirmation, updated; dependency order and missing/disabled/cyclic requirements are reported.
+
+Verification: `dotnet build src/ViModManager.csproj -c Release --nologo` - 0 warnings, 0 errors; `dotnet test tests/ViModManager.Tests.csproj -c Release --nologo` - 339/339 passed. Version label: `1.0`.
+
+Signing: builds are unsigned while the SignPath application is pending. Verify downloads with `SHA256SUMS.txt`.
 # VI Mod Manager — v0.5
 
 v0.5 is the current release. Previous published release: [v0.4](https://github.com/frame18studios/VI-Mod-Manager/releases/tag/v0.4).
@@ -77,9 +94,9 @@ Published release: [v0.3](https://github.com/frame18studios/VI-Mod-Manager/relea
 
 ## Overview
 
-VI Mod Manager is an independent GTA VI mod manager for Windows. It imports packages, builds override mods and deploys them reversibly to a folder you choose. It makes no compatibility or endorsement claim. `.rpf`/`.rpf9` files are handled as whole-file payloads; the app does not list or edit archives.
+VI Mod Manager is an independent local package manager for Windows. It imports packages, builds override packages and deploys them reversibly to a folder you choose. It makes no product compatibility or endorsement claim. Opaque containers are handled as whole-file payloads; the app does not list or edit their contents.
 
-> **Independent tool.** VI Mod Manager is not a Rockstar Games or Take-Two Interactive product and is not affiliated with, authorized by, endorsed by, or sponsored by Rockstar Games, Take-Two Interactive, or any other game publisher or developer. References to Grand Theft Auto VI describe the local folder workflow only and do not imply compatibility, support, or endorsement. That workflow is the Xbox build launched by an external runner: loose files only, with `.rpf`/`.rpf9` containers treated as opaque payloads. "Grand Theft Auto" and "GTA" are trademarks of their respective owners. This release contains no mods, game files, game assets, or links to third-party mod downloads, and it does not bypass DRM, license checks, or anti-cheat systems. The original source is MIT licensed; bundled third-party libraries are acknowledged separately in [THIRD-PARTY-NOTICES.md](https://github.com/frame18studios/VI-Mod-Manager/blob/main/THIRD-PARTY-NOTICES.md). See also [DISCLAIMER.md](https://github.com/frame18studios/VI-Mod-Manager/blob/main/DISCLAIMER.md).
+> **Independent tool.** VI Mod Manager is not a product of, and is not affiliated with, authorized by, endorsed by, or sponsored by any game publisher or developer. It manages only files supplied by the user in a folder they choose. This release contains no game files, game assets, or third-party package downloads and does not bypass DRM, license checks, or anti-cheat systems. The original source is MIT licensed; bundled third-party libraries are acknowledged separately in [THIRD-PARTY-NOTICES.md](https://github.com/frame18studios/VI-Mod-Manager/blob/main/THIRD-PARTY-NOTICES.md). See also [DISCLAIMER.md](https://github.com/frame18studios/VI-Mod-Manager/blob/main/DISCLAIMER.md).
 
 ## Downloads
 
@@ -93,7 +110,7 @@ Download from the [v0.3 release](https://github.com/frame18studios/VI-Mod-Manage
 ## Known limits
 
 - Experimental release. No telemetry, no auto-updater; downloads start only when you start them.
-- No GTA VI compatibility or endorsement claim, and no game-specific modding features.
+- No title-specific compatibility or endorsement claim, and no game-specific integration features.
 - Windows x64 only. Data is created beside the EXE or under `VIMM_DATA_ROOT` / `VMM_DATA_ROOT`.
 - The app checks paths and hashes, not intent. Only import content you have the rights to use.
 

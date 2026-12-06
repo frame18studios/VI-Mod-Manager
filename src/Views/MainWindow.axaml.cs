@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -25,27 +26,28 @@ public partial class MainWindow : Window
 {
     private const string WorkspaceGroup = "WORKSPACE";
     private const string SetupGroup = "SETUP";
+    private const string SafetyGroup = "SAFETY";
     private const string SystemGroup = "SYSTEM";
 
     private static readonly (string Title, string Subtitle, string Icon, string Group)[] Sections =
     {
-        ("Overview", "Status and activity", Icons.Overview, WorkspaceGroup),
+        ("Overview", "Status", Icons.Overview, WorkspaceGroup),
         ("Library", "Packages", Icons.Library, WorkspaceGroup),
-        ("Load order", "Deploy priority", Icons.Order, WorkspaceGroup),
-        ("Profiles", "Saved setups", Icons.Profiles, SetupGroup),
-        ("Target folder", "Mod deployment folder", Icons.Target, SetupGroup),
-        ("History", "Activity log", Icons.History, SystemGroup),
+        ("Load order", "Priority", Icons.Order, WorkspaceGroup),
+        ("Profiles", "Setups", Icons.Profiles, SetupGroup),
+        ("Target folder", "Deploy folder", Icons.Target, SetupGroup),
+        ("History", "Activity log", Icons.History, SafetyGroup),
         ("Settings", "Preferences", Icons.Settings, SystemGroup),
-        ("Assets", "Files inside packages", Icons.Assets, WorkspaceGroup),
+        ("Assets", "Package files", Icons.Assets, WorkspaceGroup),
+        ("Health", "Checks & repair", Icons.Health, SafetyGroup),
+        ("Recycle bin", "Recover deleted", Icons.Trash, SafetyGroup),
     };
 
     /// <summary>Display order of the sidebar; page indices stay stable so links never drift.</summary>
-    private static readonly int[] NavOrder = { 0, 1, 7, 2, 3, 4, 5, 6 };
+    private static readonly int[] NavOrder = { 0, 1, 7, 2, 3, 4, 8, 9, 5, 6 };
 
     private static readonly string[] StartPageChoices =
-    {
-        "Overview", "Library", "Assets", "Load order", "Profiles", "Target folder", "History", "Settings",
-    };
+        Sections.Select(section => section.Title).ToArray();
 
     private readonly AppServices _services;
     private readonly MainViewModel _viewModel;
@@ -74,6 +76,7 @@ public partial class MainWindow : Window
     private Border _statusDot = null!;
     private Border _busyPill = null!;
     private TextBlock _busyText = null!;
+    private ProgressBar _busyBar = null!;
     private int _busyCount;
 
     private StackPanel _modCards = null!;
@@ -197,6 +200,8 @@ public partial class MainWindow : Window
         _pageBuilders[5] = BuildHistoryPage;
         _pageBuilders[6] = BuildSettingsPage;
         _pageBuilders[7] = BuildAssetsPage;
+        _pageBuilders[8] = BuildHealthPage;
+        _pageBuilders[9] = BuildTrashPage;
     }
 
     private Border BuildSidebar()
@@ -227,8 +232,11 @@ public partial class MainWindow : Window
 
         var top = Ui.VStack(2);
         top.Children.Add(brandCard);
-        top.Children.Add(Ui.Rule(14, 6));
+        top.Children.Add(Ui.Rule(10, 2));
 
+        // Ten sections must stay reachable on a short window, so the link list scrolls while the
+        // brand and the target card stay fixed.
+        var nav = Ui.VStack(1);
         string? currentGroup = null;
         bool firstSection = true;
         foreach (int sectionIndex in NavOrder)
@@ -238,7 +246,7 @@ public partial class MainWindow : Window
                 currentGroup = Sections[sectionIndex].Group;
                 var label = Ui.Overline(currentGroup);
                 label.Margin = new Thickness(10, firstSection ? 0 : 12, 0, 4);
-                top.Children.Add(label);
+                nav.Children.Add(label);
             }
 
             firstSection = false;
@@ -269,8 +277,11 @@ public partial class MainWindow : Window
             };
             button.Classes.Add("nav");
             ToolTip.SetTip(button, Sections[sectionIndex].Subtitle);
+            AutomationProperties.SetName(button, Sections[sectionIndex].Title);
+            AutomationProperties.SetHelpText(button,
+                $"{Sections[sectionIndex].Subtitle} (Ctrl+{NavOrder.ToList().IndexOf(sectionIndex) + 1})");
             button.Click += (_, _) => Go(target);
-            top.Children.Add(button);
+            nav.Children.Add(button);
             _navButtons[sectionIndex] = button;
         }
 
@@ -302,6 +313,16 @@ public partial class MainWindow : Window
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         grid.Children.Add(top);
+
+        var navScroll = new ScrollViewer
+        {
+            Content = nav,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = new Thickness(0, 2, 0, 4),
+        };
+        Grid.SetRow(navScroll, 1);
+        grid.Children.Add(navScroll);
 
         var bottom = Ui.VStack(10);
         bottom.Children.Add(statusCard);
@@ -376,13 +397,14 @@ public partial class MainWindow : Window
 
         var busyBody = Ui.HStack(8);
         busyBody.VerticalAlignment = VerticalAlignment.Center;
-        busyBody.Children.Add(new ProgressBar
+        _busyBar = new ProgressBar
         {
             IsIndeterminate = true,
             Width = 48,
             Height = 4,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        };
+        busyBody.Children.Add(_busyBar);
         _busyText = Ui.Muted("Working…", false, 11);
         _busyText.VerticalAlignment = VerticalAlignment.Center;
         busyBody.Children.Add(_busyText);
@@ -431,6 +453,19 @@ public partial class MainWindow : Window
 
     private async void OnGlobalKeyDown(object? sender, KeyEventArgs args)
     {
+        try
+        {
+            await HandleGlobalKeyAsync(args);
+        }
+        catch (Exception exception)
+        {
+            // An async void handler must never let an exception crash the app.
+            AppLog.Error("A keyboard shortcut failed.", exception);
+        }
+    }
+
+    private async Task HandleGlobalKeyAsync(KeyEventArgs args)
+    {
         bool control = args.KeyModifiers.HasFlag(KeyModifiers.Control);
         if (control && args.Key == Key.K)
         {
@@ -454,6 +489,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        // One-step undo for the last reversible action. Never steal Ctrl+Z from a focused text
+        // editor (it has its own undo); no-op when there is nothing reversible to undo.
+        bool editingText = args.Source is TextBox;
+        if (control && args.Key == Key.Z && _viewModel.UndoLabel is not null && !editingText)
+        {
+            args.Handled = true;
+            await UndoLastAsync();
+            return;
+        }
+
         if (control)
         {
             int digit = (int)args.Key - (int)Key.D1;
@@ -467,8 +512,9 @@ public partial class MainWindow : Window
 
         if (args.Key == Key.F5)
         {
+            // F5 refreshes; Ctrl+D / Ctrl+Shift+D trigger deployment. Matches accessibility expectation.
             args.Handled = true;
-            await LoadAllAsync();
+            RefreshAll();
         }
     }
 
@@ -501,6 +547,8 @@ public partial class MainWindow : Window
     {
         _busyCount++;
         _busyText.Text = message;
+        _busyBar.IsIndeterminate = true;
+        _busyBar.Value = 0;
         _busyPill.IsVisible = true;
         Cursor = new Cursor(StandardCursorType.Wait);
     }
@@ -514,6 +562,8 @@ public partial class MainWindow : Window
         }
 
         _busyPill.IsVisible = false;
+        _busyBar.IsIndeterminate = true;
+        _busyBar.Value = 0;
         Cursor = new Cursor(StandardCursorType.Arrow);
     }
 
@@ -571,6 +621,12 @@ public partial class MainWindow : Window
             case 7:
                 RefreshAssets();
                 break;
+            case 8:
+                RefreshHealth();
+                break;
+            case 9:
+                RefreshTrashPage();
+                break;
         }
 
         if (Settings.RememberLastPage && Settings.LastPage != index)
@@ -603,6 +659,8 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------- refresh
     private void RefreshAll()
     {
+        // Any library or deployment change can change drift; the Health page rescans when shown.
+        _healthDirty = true;
         if (_pages.ContainsKey(0)) RefreshOverview();
         if (_pages.ContainsKey(1)) RefreshLibrary();
         if (_pages.ContainsKey(2)) RefreshOrder();
@@ -610,6 +668,8 @@ public partial class MainWindow : Window
         if (_pages.ContainsKey(5)) RefreshHistory();
         if (_pages.ContainsKey(6)) RefreshSettings();
         if (_pages.ContainsKey(7)) RefreshAssets();
+        if (_pages.ContainsKey(8)) RefreshHealth();
+        if (_pages.ContainsKey(9)) RefreshTrashPage();
         RefreshTarget();
         RefreshSidebarProfile();
         Dispatcher.UIThread.Post(ApplyFontScale, DispatcherPriority.Render);

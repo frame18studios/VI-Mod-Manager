@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -20,7 +21,23 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            if (!DataRootLock.TryAcquire(AppServices.ResolveRoot(), out var lockHandle, out string? reason))
+            string appRoot = AppServices.ResolveRoot();
+
+            // Refuse a newer/corrupt data root before taking the lock or constructing any store,
+            // so a newer root is never written to or replaced.
+            try
+            {
+                DataSchema.EnsureSupported(Path.Combine(appRoot, "data"));
+            }
+            catch (Exception exception) when (
+                exception is UnsupportedDataSchemaException or DataSchemaException)
+            {
+                desktop.MainWindow = BuildDataRootBlockedWindow(desktop, exception.Message);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
+            if (!DataRootLock.TryAcquire(appRoot, out var lockHandle, out string? reason))
             {
                 // A second launch from vmm:// only delivers its link through the data root. The
                 // running instance is watching that folder, so this process exits quietly.
@@ -37,12 +54,74 @@ public partial class App : Application
             }
 
             _instanceLock = lockHandle;
-            var services = new AppServices();
+            AppServices services;
+            try
+            {
+                services = new AppServices();
+            }
+            catch (Exception exception) when (
+                exception is UnsupportedDataSchemaException or DataSchemaException)
+            {
+                // Never fall back to fresh defaults for a root this build cannot safely read.
+                desktop.MainWindow = BuildDataRootBlockedWindow(desktop, exception.Message);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             ThemeManager.Apply(services.Settings.Current);
             desktop.MainWindow = new MainWindow(services);
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static Window BuildDataRootBlockedWindow(
+        IClassicDesktopStyleApplicationLifetime desktop,
+        string reason)
+    {
+        var close = new Button
+        {
+            Content = "Close",
+            Width = 96,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        close.Click += (_, _) => desktop.Shutdown();
+
+        string root = AppServices.ResolveRoot();
+        return new Window
+        {
+            Title = "VI Mod Manager data root blocked",
+            Width = 620,
+            Height = 300,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Content = new StackPanel
+            {
+                Spacing = 14,
+                Margin = new Thickness(24),
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "This data folder was not opened",
+                        FontSize = 18,
+                        FontWeight = FontWeight.SemiBold,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new TextBlock
+                    {
+                        Text = reason,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    new TextBlock
+                    {
+                        Text = "Data root: " + root,
+                        TextWrapping = TextWrapping.Wrap,
+                        Opacity = 0.72,
+                    },
+                    close,
+                },
+            },
+        };
     }
 
     private static Window BuildAlreadyRunningWindow(

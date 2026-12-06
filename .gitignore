@@ -12,3 +12,7 @@ obj/
 *.suo
 TestResults/
 build/
+
+# Native loader build output
+artifacts/
+native/AsiLoader/obj/

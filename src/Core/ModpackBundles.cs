@@ -20,6 +20,10 @@ public sealed class ModpackEntry
     public int Priority { get; set; }
     public string Kind { get; set; } = "";
     public int FileCount { get; set; }
+
+    /// <summary>Pinned package length in bytes when known (0 = not pinned).</summary>
+    public long Size { get; set; }
+
     public string SourceUrl { get; set; } = "";
     public string SourceETag { get; set; } = "";
     public string SourceLastModified { get; set; } = "";
@@ -63,7 +67,8 @@ public sealed record ModpackApplyResult(
 public static class ModpackBundles
 {
     public const string Extension = ".vmmpack";
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
+    public const int OldestReadableVersion = 1;
 
     private const int MaxFileBytes = 2 * 1024 * 1024;
     private const int MaxEntries = 500;
@@ -85,6 +90,7 @@ public static class ModpackBundles
     {
         var document = new ModpackDocument
         {
+            Version = CurrentVersion,
             Name = CleanText(name, MaxText),
             ProfileName = CleanText(profile?.Name, MaxText),
             CreatedAt = DateTimeOffset.UtcNow.ToString("O"),
@@ -116,6 +122,7 @@ public static class ModpackBundles
                 Priority = mod.Priority,
                 Kind = CleanText(mod.Kind, 40),
                 FileCount = mod.FileCount,
+                Size = mod.SourceLength is long packageLength && packageLength >= 0 ? packageLength : 0,
                 SourceUrl = SafeUrl(mod.SourceUrl),
                 SourceETag = CleanText(mod.SourceETag, 256),
                 SourceLastModified = CleanText(mod.SourceLastModified, 256),
@@ -165,7 +172,7 @@ public static class ModpackBundles
 
         if (document.Version != CurrentVersion)
         {
-            throw new PackageException("This modpack version cannot be written.");
+            document.Version = CurrentVersion;
         }
 
         string full = Path.GetFullPath(path);
@@ -224,7 +231,9 @@ public static class ModpackBundles
             throw new PackageException($"That file is not a readable {Extension} modpack.");
         }
 
-        if (document is null || document.Version != CurrentVersion)
+        if (document is null
+            || document.Version < OldestReadableVersion
+            || document.Version > CurrentVersion)
         {
             throw new PackageException("That file is not a supported modpack version.");
         }
@@ -267,6 +276,7 @@ public static class ModpackBundles
                 Priority = entry.Priority,
                 Kind = CleanText(entry.Kind, 40),
                 FileCount = Math.Clamp(entry.FileCount, 0, 1_000_000),
+                Size = entry.Size < 0 ? 0 : entry.Size,
                 SourceUrl = url,
                 SourceETag = CleanText(entry.SourceETag, 256),
                 SourceLastModified = CleanText(entry.SourceLastModified, 256),

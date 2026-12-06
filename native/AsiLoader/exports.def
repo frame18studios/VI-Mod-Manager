@@ -1,0 +1,35 @@
+LIBRARY VIMM
+
+EXPORTS
+    VIMM_LoadPlugins
+    VIMM_Version
+
+    DirectInput8Create
+    DllCanUnloadNow
+    DllGetClassObject
+    DllRegisterServer
+    DllUnregisterServer
+    DllInstall
+
+    GetFileVersionInfoA
+    GetFileVersionInfoW
+    GetFileVersionInfoExA
+    GetFileVersionInfoExW
+    GetFileVersionInfoSizeA
+    GetFileVersionInfoSizeW
+    GetFileVersionInfoSizeExA
+    GetFileVersionInfoSizeExW
+    VerFindFileA
+    VerFindFileW
+    VerInstallFileA
+    VerInstallFileW
+    VerLanguageNameA
+    VerLanguageNameW
+    VerQueryValueA
+    VerQueryValueW
+
+    timeBeginPeriod
+    timeEndPeriod
+    timeGetDevCaps
+    timeGetSystemTime
+    timeGetTime

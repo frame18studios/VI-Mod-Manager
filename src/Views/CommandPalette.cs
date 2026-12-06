@@ -57,10 +57,28 @@ public partial class MainWindow
                 () => _ = LoadAllAsync()));
             items.Add(new PaletteItem("Unload all", "Restore every backed-up file", Icons.Warning,
                 () => _ = UnloadAllAsync()));
+            if (_viewModel.UndoLabel is { } undoLabel)
+            {
+                items.Add(new PaletteItem("Undo last action", undoLabel, Icons.Shield,
+                    () => _ = UndoLastAsync()));
+            }
             items.Add(new PaletteItem("Scan conflicts", "Find shared destinations in the load order", Icons.Warning,
                 () => _ = ShowConflictsAsync()));
             if (_viewModel.Get(_selectedModId) is { } selectedMod)
             {
+                items.Add(new PaletteItem("Resolve dependencies",
+                    $"Show the deploy order and missing requirements for {selectedMod.Name}", Icons.Shield,
+                    () => _ = ResolveDependenciesAsync(selectedMod)));
+                if (selectedMod.SourceUrl.Length > 0)
+                {
+                    items.Add(new PaletteItem("Check for update",
+                        $"Read the saved source page for {selectedMod.Name} (no download)", Icons.Shield,
+                        () => _ = CheckModUpdateAsync(selectedMod)));
+                    items.Add(new PaletteItem("Update from source",
+                        $"Download and replace {selectedMod.Name} after confirmation", Icons.Import,
+                        () => _ = UpdateModAsync(selectedMod)));
+                }
+
                 items.Add(new PaletteItem("Replace package from file",
                     $"Update {selectedMod.Name}, keeping its place and settings", Icons.Import,
                     () => _ = ReplaceSelectedAsync()));

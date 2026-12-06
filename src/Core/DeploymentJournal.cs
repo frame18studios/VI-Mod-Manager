@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using ViModManager.Models;
 
@@ -48,6 +49,7 @@ public enum JournalReadStatus
     Missing,
     Valid,
     Corrupt,
+    Unsupported,
 }
 
 /// <summary>Explicit read outcome so an unreadable journal is never mistaken for no journal.</summary>
@@ -88,8 +90,27 @@ public sealed class DeploymentJournalStore
 
         try
         {
-            using var stream = File.OpenRead(FilePath);
-            var journal = JsonSerializer.Deserialize<DeploymentJournal>(stream, Options);
+            DataSchemaReadResult schema = DataSchema.Read(FilePath);
+            if (schema.Status == DataSchemaStatus.Newer)
+            {
+                return new JournalReadResult(
+                    JournalReadStatus.Unsupported,
+                    null,
+                    $"The journal was written by a newer VI Mod Manager build (schema {schema.Version}). It was preserved; open that build or restore an older data root.");
+            }
+
+            if (schema.Status is DataSchemaStatus.Invalid or DataSchemaStatus.Unreadable
+                || schema.Data is null)
+            {
+                throw new JsonException(schema.Error ?? "The journal contains no record.");
+            }
+
+            JsonElement journalData = DataSchema.Migrate(
+                schema.Data.Value,
+                schema.Version,
+                DataSchema.CurrentVersion,
+                FilePath);
+            var journal = journalData.Deserialize<DeploymentJournal>(Options);
             return journal is null
                 ? new JournalReadResult(JournalReadStatus.Corrupt, null, "The journal contains no record.")
                 : new JournalReadResult(JournalReadStatus.Valid, journal, null);
@@ -110,6 +131,9 @@ public sealed class DeploymentJournalStore
 
     public void Write(DeploymentJournal journal)
     {
+        JsonObject data = JsonSerializer.SerializeToNode(journal, Options) as JsonObject
+            ?? throw new JsonException("The deployment journal could not be serialized.");
+        JsonObject envelope = DataSchema.CreateEnvelope(data);
         string temp = Path.Combine(
             Path.GetDirectoryName(FilePath)!,
             $".deployment-journal-{Guid.NewGuid():N}.tmp");
@@ -117,7 +141,7 @@ public sealed class DeploymentJournalStore
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, journal, Options);
+                JsonSerializer.Serialize(stream, envelope, Options);
                 stream.Flush(true);
             }
 

@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using ViModManager.Core;
+using ViModManager.Models;
 
 namespace ViModManager.Views;
 
@@ -123,6 +124,30 @@ public partial class MainWindow
         }
 
         string target = Settings.TargetPath.Trim();
+
+        // Baseline drift: a deployed file changed or vanished outside the manager.
+        if (target.Length > 0 && Directory.Exists(target))
+        {
+            int driftedMods = 0;
+            int driftedFiles = 0;
+            foreach (var deployed in mods.Where(mod => mod.Installed))
+            {
+                BaselineDrift drift = _viewModel.BaselineDrift(deployed, target);
+                if (drift.IsDrifted)
+                {
+                    driftedMods++;
+                    driftedFiles += drift.Files.Count;
+                }
+            }
+
+            if (driftedMods > 0)
+            {
+                checks.Add((
+                    $"{driftedFiles} file(s) in {driftedMods} package(s) changed outside the app.",
+                    "Health →", () => Go(8), true));
+            }
+        }
+
         if (mods.Count == 0)
         {
             checks.Add(("No packages yet.", "Add mods →", () => _ = ShowAddModsAsync(), false));

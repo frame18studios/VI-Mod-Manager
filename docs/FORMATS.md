@@ -25,9 +25,36 @@ advisory metadata: the Library and pre-deploy plan show warnings for missing, di
 or version-mismatched dependencies, but nothing named in a manifest is installed, downloaded or
 executed.
 
-For the current local workflow, a GTA VI Xbox folder launched by an external runner is just a
-target folder. The app can observe known executable names there and deploy loose files. It does
-not identify an official PC SKU, claim compatibility, or rewrite `.rpf`/`.rpf9` containers.
+The app currently works with a local folder selected by the user. It can show limited executable
+name hints and deploy loose files, but it does not identify a supported game edition or build,
+claim game compatibility, or rewrite `.rpf`/`.rpf9` containers. Game- and launcher-specific
+integration is deferred; compatibility-layer launchers vary and are not auto-detected.
+
+## App data root schema (v1.0 compatibility)
+
+VI Mod Manager keeps everything local in a data root. Every JSON document it owns is written as a
+small versioned envelope:
+
+```json
+{ "schemaVersion": 1, "data": { /* … */ } }
+```
+
+- **Legacy v0.3–v0.5 documents are schema 0.** An unversioned document (the plain
+  `settings.json`, `mods.json`, `history.json`, `profiles.json`, `script-sets.json`, or
+  `deployment-journal.json` written by earlier builds) is read as version 0 and migrated to the
+  versioned envelope by the next normal save. Unknown fields are preserved.
+- **v1.0 reads every v0.3–v0.5 root.** Legacy roots are opened and upgraded in place on the first
+  write; they are never replaced with fresh defaults.
+- **A newer root is refused.** If `schemaVersion` is higher than this build supports, VI Mod
+  Manager shows a blocking startup message and leaves the data root byte-for-byte untouched. Open
+  it with a newer matching build or choose a different `VIMM_DATA_ROOT`. It is never silently
+  overwritten, quarantined, or reset to defaults.
+- **Truly corrupt isolated JSON is different.** A document whose *bytes* cannot be parsed is not a
+  newer schema. A single corrupt app-data file is moved aside to `*.corrupt-*`, preserved, and
+  replaced with an empty in-memory default; the rest of the root is unaffected. A newer
+  `schemaVersion` is never quarantined.
+- An invalid schema marker (for example a non-integer or negative `schemaVersion`) blocks startup
+  without changing the file.
 
 ## Whole-file handoff
 

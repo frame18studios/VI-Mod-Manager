@@ -42,6 +42,23 @@ public interface ILibraryService
     string DeployableSummary(ModRecord mod);
 }
 
+/// <summary>Trash, one-step undo, and baseline-drift inspection for reversible actions.</summary>
+public interface ISafetyService
+{
+    string? UndoLabel { get; }
+    string? UndoKind { get; }
+    UndoOutcome UndoLast();
+    IReadOnlyList<TrashEntry> ListTrash();
+    void RestoreTrash(TrashEntry entry);
+    void DeleteTrash(TrashEntry entry);
+    void EmptyTrash();
+    BaselineDrift BaselineDrift(ModRecord mod, string targetDir);
+    IReadOnlyList<BaselineRecord> ListBaselines();
+
+    /// <summary>Build a local-only diagnostics bundle; nothing is uploaded.</summary>
+    DiagnosticBundleResult CreateDiagnosticBundle();
+}
+
 public interface IDeploymentService
 {
     string? RecoveryWarning { get; }
@@ -51,7 +68,7 @@ public interface IDeploymentService
     List<(ModRecord Mod, DeploymentPlan Plan)> PlanAll(string targetDir);
     Task<int> DeployAsync(ModRecord mod, string targetDir);
     Task<LoadOutcome> DeploySelectedAsync(ModRecord mod, string targetDir);
-    Task<LoadSummary> DeployAllAsync(string targetDir);
+    Task<LoadSummary> DeployAllAsync(string targetDir, IProgress<OperationProgress>? progress = null);
     Task<int> UnloadAsync(ModRecord mod, string targetDir);
     Task<string> ApplyConfigAsync(ModRecord mod, string targetDir);
     Task<PackageVerification> VerifyAsync(ModRecord mod);
@@ -78,6 +95,7 @@ public interface IProfileService
     IReadOnlyList<ModProfile> List();
     ModProfile Save(string name);
     int Apply(ModProfile profile, string? targetDir = null);
+    ProfileSwitchResult SwitchProfile(ModProfile profile, string? targetDir);
     ModpackDocument BuildModpack(string name, ModProfile? profile);
     ModpackApplyResult ApplyModpack(ModpackDocument document);
     void Rename(ModProfile profile, string name);
@@ -90,10 +108,17 @@ public interface IProfileService
 /// </summary>
 public sealed class WorkspaceServices
 {
+    private readonly Lazy<GameIntegration> _game = null!;
+    private readonly GameSessionStore? _sessions;
+    private readonly GameBuildStore? _builds;
+
     public WorkspaceServices(
         ModManager manager,
         TargetAdapterRegistry? targets = null,
-        string? opaqueAdaptersDir = null)
+        string? opaqueAdaptersDir = null,
+        AppSettings? settings = null,
+        GameSessionStore? gameSessions = null,
+        GameBuildStore? gameBuilds = null)
     {
         Manager = manager ?? throw new ArgumentNullException(nameof(manager));
         Targets = targets ?? new TargetAdapterRegistry();
@@ -103,7 +128,21 @@ public sealed class WorkspaceServices
         Deployment = new DeploymentService(manager, Targets, adaptersDir);
         Configuration = new ConfigurationService(manager);
         Profiles = new ProfileService(manager);
+        Safety = new SafetyService(manager, settings);
+        ModUpdates = new ModUpdateService(manager);
+        _sessions = gameSessions;
+        _builds = gameBuilds;
+        _game = new Lazy<GameIntegration>(() => new GameIntegration(sessions: gameSessions));
     }
+
+    /// <summary>Darner/ASI loader install and status; created on first use.</summary>
+    public GameIntegration Game => _game.Value;
+
+    /// <summary>Local session history for loader changes (may be null in a bare test setup).</summary>
+    public GameSessionStore? GameSessions => _sessions;
+
+    /// <summary>Local game-build label matrix (may be null in a bare test setup).</summary>
+    public GameBuildStore? GameBuilds => _builds;
 
     public ModManager Manager { get; }
     public TargetAdapterRegistry Targets { get; }
@@ -111,6 +150,8 @@ public sealed class WorkspaceServices
     public IDeploymentService Deployment { get; }
     public IConfigurationService Configuration { get; }
     public IProfileService Profiles { get; }
+    public ISafetyService Safety { get; }
+    public ModUpdateService ModUpdates { get; }
 }
 
 internal sealed class LibraryService : ILibraryService
@@ -170,7 +211,8 @@ internal sealed class DeploymentService : IDeploymentService
     public List<(ModRecord Mod, DeploymentPlan Plan)> PlanAll(string targetDir) => _manager.BuildPlanAll(targetDir);
     public Task<int> DeployAsync(ModRecord mod, string targetDir) => _manager.InstallAsync(mod, targetDir);
     public Task<LoadOutcome> DeploySelectedAsync(ModRecord mod, string targetDir) => _manager.LoadModAsync(mod, targetDir);
-    public Task<LoadSummary> DeployAllAsync(string targetDir) => _manager.LoadAllAsync(targetDir);
+    public Task<LoadSummary> DeployAllAsync(string targetDir, IProgress<OperationProgress>? progress = null) =>
+        _manager.LoadAllAsync(targetDir, progress);
     public Task<int> UnloadAsync(ModRecord mod, string targetDir) => _manager.UninstallAsync(mod, targetDir);
     public Task<string> ApplyConfigAsync(ModRecord mod, string targetDir) => Task.Run(() => _manager.ApplyConfig(mod, targetDir));
 
@@ -228,8 +270,41 @@ internal sealed class ProfileService : IProfileService
     public IReadOnlyList<ModProfile> List() => _manager.ListProfiles();
     public ModProfile Save(string name) => _manager.SaveProfile(name);
     public int Apply(ModProfile profile, string? targetDir = null) => _manager.ApplyProfile(profile, targetDir);
+    public ProfileSwitchResult SwitchProfile(ModProfile profile, string? targetDir) =>
+        _manager.SwitchProfile(profile, targetDir);
     public ModpackDocument BuildModpack(string name, ModProfile? profile) => _manager.BuildModpack(name, profile);
     public ModpackApplyResult ApplyModpack(ModpackDocument document) => _manager.ApplyModpack(document);
     public void Rename(ModProfile profile, string name) => _manager.RenameProfile(profile, name);
     public void Delete(ModProfile profile) => _manager.DeleteProfile(profile);
+}
+
+internal sealed class SafetyService : ISafetyService
+{
+    private readonly ModManager _manager;
+    private readonly AppSettings? _settings;
+
+    public SafetyService(ModManager manager, AppSettings? settings = null)
+    {
+        _manager = manager;
+        _settings = settings;
+    }
+
+    public string? UndoLabel => _manager.UndoLabel;
+    public string? UndoKind => _manager.UndoKind;
+    public UndoOutcome UndoLast() => _manager.UndoLast();
+    public IReadOnlyList<TrashEntry> ListTrash() => _manager.ListTrash();
+    public void RestoreTrash(TrashEntry entry) => _manager.RestoreTrash(entry);
+    public void DeleteTrash(TrashEntry entry) => _manager.DeleteTrash(entry);
+    public void EmptyTrash() => _manager.EmptyTrash();
+    public BaselineDrift BaselineDrift(ModRecord mod, string targetDir) => _manager.DetectBaselineDrift(mod, targetDir);
+    public IReadOnlyList<BaselineRecord> ListBaselines() => _manager.ListBaselines();
+
+    public DiagnosticBundleResult CreateDiagnosticBundle() =>
+        DiagnosticBundle.Create(
+            _manager.DataDir,
+            ViModManager.AppInfo.Version,
+            dataRoot: Path.GetDirectoryName(_manager.DataDir) ?? _manager.DataDir,
+            settings: _settings,
+            manager: _manager,
+            gameFolder: _settings?.TargetPath);
 }

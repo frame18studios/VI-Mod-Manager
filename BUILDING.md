@@ -69,12 +69,13 @@ Get-ChildItem publish/*.exe | ForEach-Object {
 
 The GitHub Actions workflow in `.github/workflows/windows-exe.yml`:
 
-1. Restores dependencies and runs the test suite, which builds the projects.
-2. Publishes both EXEs.
-3. Names them `ViModManager.exe` (self-contained) and `ViModManager-light.exe` (framework-dependent).
-4. Writes `publish/SHA256SUMS.txt`.
-5. Uploads the two EXEs and the checksum file as build artifacts.
-6. On a `v*` tag, creates a GitHub release with those files and the contents of `RELEASE_NOTES.md`.
+1. Verifies `AppInfo`, project, and file versions agree. For a version tag, it also requires a matching release-note heading; a `v1.0` tag requires the stable channel.
+2. Restores dependencies and runs the test suite, which builds the projects.
+3. Publishes both EXEs.
+4. Names them `ViModManager.exe` (self-contained) and `ViModManager-light.exe` (framework-dependent).
+5. Writes `publish/SHA256SUMS.txt`.
+6. Uploads the two EXEs and the checksum file as build artifacts.
+7. On a `v*` tag, creates a GitHub release with those files and the contents of `RELEASE_NOTES.md`.
 
 `bin/` and `obj/` are generated build caches and are ignored by Git. The three files in `publish/` are committed reference copies of a released build. The release workflow builds fresh EXEs from source and uploads those assets; it does not push generated binaries back to the branch.
 
@@ -82,7 +83,7 @@ Release assets must contain only the two built EXEs and the checksum file. Do no
 
 ## Runtime data isolation
 
-During testing or development, set `VIMM_DATA_ROOT` (or `VMM_DATA_ROOT`) to a temporary folder so `data/`, `mods/`, and `backups/` are not written into your build directory:
+The app keeps its own folders (`data/`, `mods/`, `backups/`) inside a `VIMM/` folder beside the EXE. During testing or development, set `VIMM_DATA_ROOT` (or `VMM_DATA_ROOT`) to a temporary folder so those are not written into your build directory:
 
 ```powershell
 $env:VIMM_DATA_ROOT = "$env:TEMP\vimm-test"

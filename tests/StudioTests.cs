@@ -348,7 +348,7 @@ public sealed class StudioTests : IDisposable
     {
         const string page =
             "<html><body><a href='/login'>Log in</a>"
-            + "<a href='/downloads/leonida-visuals.zip'>Download Leonida Visuals</a></body></html>";
+            + "<a href='/downloads/sample-graphics.zip'>Download Sample Graphics</a></body></html>";
 
         using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -357,12 +357,12 @@ public sealed class StudioTests : IDisposable
         }));
 
         PageProbe probe = await PackageFetcher.ProbeAsync(
-            "https://gta6-mods.fr/en/leonida-visuals-complete-graphics-overhaul/",
+            "https://mods.example.test/en/sample-graphics-overhaul/",
             CancellationToken.None,
             client);
 
         Assert.NotNull(probe.Download);
-        Assert.EndsWith("/downloads/leonida-visuals.zip", probe.Download!.AbsolutePath, StringComparison.Ordinal);
+        Assert.EndsWith("/downloads/sample-graphics.zip", probe.Download!.AbsolutePath, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -403,7 +403,7 @@ public sealed class StudioTests : IDisposable
     public async Task ScriptedDownloadButtonIsExplained()
     {
         const string page =
-            "<div data-gta6-mod-download-public=\"1\" class=\"gta6-download-button\"></div>";
+            "<div data-community-download-public=\"1\" class=\"community-download-button\"></div>";
 
         using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -412,7 +412,7 @@ public sealed class StudioTests : IDisposable
         }));
 
         PageProbe probe = await PackageFetcher.ProbeAsync(
-            "https://gta6-mods.fr/en/leonida-visuals-complete-graphics-overhaul/", CancellationToken.None, client);
+            "https://mods.example.test/en/sample-graphics-overhaul/", CancellationToken.None, client);
 
         Assert.Null(probe.Download);
         Assert.Contains("browser", probe.Note!);
@@ -423,7 +423,7 @@ public sealed class StudioTests : IDisposable
     {
         const string page =
             "<script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit\"></script>"
-            + "<div id=\"gta6-download-turnstile\"></div>"
+            + "<div id=\"community-download-captcha\"></div>"
             + "<a href=\"?download=1\">click here</a>";
 
         using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
@@ -433,7 +433,7 @@ public sealed class StudioTests : IDisposable
         }));
 
         PageProbe probe = await PackageFetcher.ProbeAsync(
-            "https://gta6-mods.fr/en/some-mod/download/4859/", CancellationToken.None, client);
+            "https://mods.example.test/en/sample-mod/download/1/", CancellationToken.None, client);
 
         Assert.Null(probe.Download);
         Assert.Contains("CAPTCHA", probe.Note!);
@@ -444,7 +444,7 @@ public sealed class StudioTests : IDisposable
     {
         const string page =
             "<script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\"></script>"
-            + "<a href='/files/leonida.zip'>Download</a>";
+            + "<a href='/files/sample-assets.zip'>Download</a>";
 
         using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -453,9 +453,9 @@ public sealed class StudioTests : IDisposable
         }));
 
         PageProbe probe = await PackageFetcher.ProbeAsync(
-            "https://example.com/mod/leonida/", CancellationToken.None, client);
+            "https://example.com/mod/sample-assets/", CancellationToken.None, client);
 
-        Assert.EndsWith("/files/leonida.zip", probe.Download!.AbsolutePath, StringComparison.Ordinal);
+        Assert.EndsWith("/files/sample-assets.zip", probe.Download!.AbsolutePath, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -468,7 +468,7 @@ public sealed class StudioTests : IDisposable
         }));
 
         PackageException error = await Assert.ThrowsAsync<PackageException>(() => PackageFetcher.DownloadAsync(
-            "https://gta6-mods.fr/en/some-mod/download/4859/?download=1",
+            "https://mods.example.test/en/sample-mod/download/1/?download=1",
             Path.Combine(_root, "captcha"), null, default, client));
 
         Assert.Contains("403", error.Message);
@@ -478,7 +478,7 @@ public sealed class StudioTests : IDisposable
     [Fact]
     public async Task ResolvesNonZipArchiveLinksOnAPage()
     {
-        const string page = "<a href='/login'>Log in</a><a href='/files/leonida.rar'>Download Leonida</a>";
+        const string page = "<a href='/login'>Log in</a><a href='/files/sample-assets.rar'>Download Sample Assets</a>";
         using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(page, Encoding.UTF8, "text/html"),
@@ -486,7 +486,7 @@ public sealed class StudioTests : IDisposable
         }));
 
         PageProbe probe = await PackageFetcher.ProbeAsync(
-            "https://example.com/mod/leonida/", CancellationToken.None, client);
+            "https://example.com/mod/sample-assets/", CancellationToken.None, client);
 
         Assert.NotNull(probe.Download);
         Assert.EndsWith(".rar", probe.Download!.AbsolutePath, StringComparison.OrdinalIgnoreCase);
@@ -529,7 +529,7 @@ public sealed class StudioTests : IDisposable
             content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
             {
-                FileName = "\"leonida-visuals.7z\"",
+                FileName = "\"sample-graphics.7z\"",
             };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         }));
@@ -540,7 +540,7 @@ public sealed class StudioTests : IDisposable
         Assert.True(Directory.Exists(result.Path));
         Assert.Contains("packs/head_mr1_lat_006_m_full.ydr", result.Contents.Entries);
         Assert.Contains("7z", result.Note);
-        Assert.Equal("leonida-visuals.7z", result.SuggestedName);
+        Assert.Equal("sample-graphics.7z", result.SuggestedName);
     }
 
     [Fact]

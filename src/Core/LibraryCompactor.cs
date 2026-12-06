@@ -16,11 +16,15 @@ public sealed record PackageDuplicateGroup(
     IReadOnlyList<string> ModIds,
     IReadOnlyList<string> PackageNames);
 
+/// <summary>One duplicate archive that now shares the canonical archive's bytes.</summary>
+public sealed record PackageCompactLink(string DuplicatePath, string CanonicalPath, string Hash);
+
 /// <summary>Outcome of an explicit library deduplication pass.</summary>
 public sealed record PackageCompactResult(
     int Linked,
     long ReclaimedBytes,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    IReadOnlyList<PackageCompactLink>? Links = null);
 
 /// <summary>
 /// Replaces duplicate package archives with hard links after re-hashing the bytes. This changes
@@ -81,11 +85,12 @@ public sealed class LibraryCompactor
     /// Links each verified duplicate to the first archive in its group whose bytes still match the
     /// recorded hash. A failed link never removes the original duplicate.
     /// </summary>
-    public PackageCompactResult Compact(IEnumerable<ModRecord> mods)
+    public PackageCompactResult Compact(IEnumerable<ModRecord> mods, Action<string, string>? beforeReplace = null)
     {
         var errors = new List<string>();
         int linked = 0;
         long reclaimed = 0;
+        var links = new List<PackageCompactLink>();
 
         foreach (var group in BuildCandidates(mods)
                      .GroupBy(candidate => (candidate.Hash, candidate.Length))
@@ -136,9 +141,14 @@ public sealed class LibraryCompactor
                         throw new PackageException("the duplicate changed during compaction");
                     }
 
+                    // Give the caller a chance to snapshot originals before replacement. A failed
+                    // callback aborts this duplicate; nothing has been moved over it yet.
+                    beforeReplace?.Invoke(duplicate.Path, canonical.Path);
+
                     File.Move(staged, duplicate.Path, true);
                     linked++;
                     reclaimed += canonical.Length;
+                    links.Add(new PackageCompactLink(duplicate.Path, canonical.Path, canonical.Hash));
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or NotSupportedException or PackageException)
@@ -152,7 +162,7 @@ public sealed class LibraryCompactor
             }
         }
 
-        return new PackageCompactResult(linked, reclaimed, errors);
+        return new PackageCompactResult(linked, reclaimed, errors, links);
     }
 
     private List<Candidate> BuildCandidates(IEnumerable<ModRecord> mods)

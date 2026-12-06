@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using ViModManager.Core;
 
 namespace ViModManager.Models;
@@ -49,6 +51,10 @@ public sealed class ModRecord
     public List<InstalledFile> InstalledFiles { get; set; } = new();
     public string? InstallId { get; set; }
     public string? LoadedAt { get; set; }
+
+    /// <summary>Preserves unknown nested fields written by a newer schema-1 build.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed class AutoFile
@@ -90,6 +96,10 @@ public sealed class InstalledFile
     public uint SourceCrc { get; set; }
 
     public string Kind { get; set; } = "file";
+
+    /// <summary>Preserves unknown nested fields written by a newer schema-1 build.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed class ModDatabase

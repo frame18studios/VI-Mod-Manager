@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -22,6 +23,7 @@ public static class Dialogs
         close.HorizontalAlignment = HorizontalAlignment.Right;
         close.MinWidth = 104;
         body.Children.Add(close);
+        dialog.Opened += (_, _) => close.Focus();
         await dialog.ShowDialog(owner);
     }
 
@@ -43,6 +45,9 @@ public static class Dialogs
         buttons.Children.Add(accept);
         body.Children.Add(buttons);
 
+        // Safe default: focus Cancel, not the destructive/confirm action. Esc cancels; Enter on a
+        // focused control activates it. Keyboard can never confirm a dangerous action by accident.
+        dialog.Opened += (_, _) => cancel.Focus();
         await dialog.ShowDialog(owner);
         return confirmed;
     }
@@ -137,6 +142,8 @@ public static class Dialogs
         buttons.Children.Add(accept);
         body.Children.Add(buttons);
 
+        var cancel2 = (Button)buttons.Children[0];
+        dialog.Opened += (_, _) => cancel2.Focus();
         await dialog.ShowDialog(owner);
         return confirmed;
     }
@@ -183,6 +190,47 @@ public static class Dialogs
         return result;
     }
 
+    /// <summary>Multi-line text prompt used for the ASI load order. Returns null on cancel.</summary>
+    public static async Task<string?> PromptMultiline(
+        Window owner,
+        string title,
+        string label,
+        string initialValue,
+        int height = 180)
+    {
+        var (dialog, body) = Create(owner, title);
+        body.Children.Add(Body(label));
+        var field = new TextBox
+        {
+            Text = initialValue,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            Height = height,
+            IsTabStop = true,
+        };
+        AutomationProperties.SetName(field, label);
+        body.Children.Add(field);
+
+        string? result = null;
+        var buttons = Ui.HStack(10);
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        buttons.Children.Add(Ui.Btn("Cancel", dialog.Close, "ghost"));
+        buttons.Children.Add(Ui.Btn("Save", () =>
+        {
+            result = field.Text;
+            dialog.Close();
+        }, "primary"));
+        body.Children.Add(buttons);
+
+        dialog.Opened += (_, _) =>
+        {
+            field.Focus();
+            field.CaretIndex = field.Text?.Length ?? 0;
+        };
+        await dialog.ShowDialog(owner);
+        return result;
+    }
+
     /// <summary>
     /// Shows a compact pre-deploy plan. Deploy stays disabled while any blocker exists, so a
     /// blocked plan cannot be acknowledged into a write.
@@ -191,7 +239,8 @@ public static class Dialogs
     {
         var (dialog, body) = Create(owner, title);
         body.Children.Add(Ui.Text(
-            $"{plan.AddCount} add · {plan.ReplaceCount} replace · {FormatBytes(plan.BytesToWrite)} to write · " +
+            $"{plan.AddCount} new · {plan.ReplacesExistingCount} replacing existing · " +
+            $"{plan.ScriptFileCount} script file(s) · {FormatBytes(plan.BytesToWrite)} to write · " +
             $"{FormatBytes(plan.BytesToBackup)} to back up",
             "stat"));
 
@@ -241,6 +290,8 @@ public static class Dialogs
         buttons.Children.Add(accept);
         body.Children.Add(buttons);
 
+        var cancel = (Button)buttons.Children[0];
+        dialog.Opened += (_, _) => cancel.Focus();
         await dialog.ShowDialog(owner);
         return confirmed;
     }
