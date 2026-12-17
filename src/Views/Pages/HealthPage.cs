@@ -51,7 +51,7 @@ public partial class MainWindow
             "Compare every deployed file with its package bytes")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Verify packages", VerifyAllPackagesAsync, "chip",
             "Hash every package and compare with its record")));
-        actions.Children.Add(Spaced(Ui.Btn("Diagnostics", () => _ = CreateDiagnosticsBundleAsync(), "chip",
+        actions.Children.Add(Spaced(Ui.BusyBtn("Diagnostics", CreateDiagnosticsBundleAsync, "chip",
             "Local ZIP of logs; nothing is uploaded")));
         checksBody.Children.Add(actions);
 

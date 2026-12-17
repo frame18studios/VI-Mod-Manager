@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using ViModManager.Core;
@@ -144,6 +145,8 @@ public partial class MainWindow
             PlaceholderText = "No script sets saved yet",
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
+        AutomationProperties.SetName(_scriptSetCombo, "Saved script set");
+        AutomationProperties.SetHelpText(_scriptSetCombo, "Choose a set to apply or delete.");
         scriptBody.Children.Add(_scriptSetCombo);
         var scriptSetRow = new WrapPanel();
         scriptSetRow.Children.Add(Spaced(Ui.BusyBtn("Save current…", SaveScriptSetAsync, "ghost chip",
@@ -297,6 +300,7 @@ public partial class MainWindow
         _targetInfo.Text =
             $"{info.TopLevelFiles:N0} file(s) at the top level · {FormatBytes(info.TopLevelBytes)} · {info.Folders.Count} subfolder(s)"
             + FreeSpaceText(path)
+            + TrashSizeText()
             + (guard.Allowed ? "" : $"\n⚠ {guard.Message}");
 
         if (info.Folders.Count == 0)
@@ -938,6 +942,21 @@ public partial class MainWindow
         }
 
         return new BackupStats(installs, files, bytes, newest, truncated);
+    }
+
+    private string TrashSizeText()
+    {
+        try
+        {
+            var trash = _viewModel.Trash();
+            return trash.Count == 0
+                ? ""
+                : $" · bin {FormatBytes(trash.Sum(entry => entry.Bytes))} ({trash.Count})";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
     }
 
     private static string FreeSpaceText(string path)

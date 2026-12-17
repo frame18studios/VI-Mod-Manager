@@ -108,7 +108,7 @@ public static class Dialogs
         if (plan.WithoutLinks.Count > 8)
         {
             details.Children.Add(Ui.Muted(
-                $"+ {plan.WithoutLinks.Count - 8} more package(s) without a saved link."));
+                $"+ {plan.WithoutLinks.Count - 8} more mod(s) without a saved link."));
         }
 
         foreach (string warning in plan.Warnings.Take(6))
@@ -243,6 +243,13 @@ public static class Dialogs
             $"{plan.ScriptFileCount} script file(s) · {FormatBytes(plan.BytesToWrite)} to write · " +
             $"{FormatBytes(plan.BytesToBackup)} to back up",
             "stat"));
+
+        body.Children.Add(Ui.Text(
+            plan.FreeSpaceAfter >= 0
+                ? $"{FormatBytes(plan.FreeSpaceAfter)} free on the target volume after this deploy."
+                : $"{FormatBytes(-plan.FreeSpaceAfter)} short on the target volume; free some space first.",
+            plan.FreeSpaceAfter >= 0 ? "muted" : "danger",
+            wrap: true));
 
         var rows = new StackPanel { Spacing = 5 };
         foreach (var entry in plan.Entries.Take(40))

@@ -76,9 +76,6 @@ public sealed class MainViewModel
     public Task<int> UnloadAsync(ModRecord mod, string targetDir) =>
         Services.Deployment.UnloadAsync(mod, targetDir);
 
-    public Task<string> WriteConfigAsync(ModRecord mod, string targetDir) =>
-        Services.Deployment.ApplyConfigAsync(mod, targetDir);
-
     public Task<PackageVerification> VerifyAsync(ModRecord mod) =>
         Services.Deployment.VerifyAsync(mod);
 

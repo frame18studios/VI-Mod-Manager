@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using ViModManager.Models;
 
 namespace ViModManager.Views;
@@ -56,6 +57,9 @@ public partial class MainWindow
             PlaceholderText = "Restorable entries",
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
         };
+        AutomationProperties.SetName(_historyRestorePicker, "Restorable history entry");
+        AutomationProperties.SetHelpText(_historyRestorePicker,
+            "Choose a prior deployment to restore, then press Restore.");
         restoreRow.Children.Add(_historyRestorePicker);
 
         var restore = Ui.BusyBtn("Restore", RestoreHistoryAsync, "chip");

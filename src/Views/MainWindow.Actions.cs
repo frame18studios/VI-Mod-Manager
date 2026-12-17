@@ -17,11 +17,11 @@ public partial class MainWindow
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Import packages or individual assets",
+            Title = "Import mods or individual files",
             AllowMultiple = true,
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("Packages and assets")
+                new FilePickerFileType("Mods and files")
                 {
                     Patterns = new[]
                     {
@@ -35,7 +35,7 @@ public partial class MainWindow
                 {
                     Patterns = new[] { "*.oiv" },
                 },
-                new FilePickerFileType("ZIP packages") { Patterns = new[] { "*.zip" } },
+                new FilePickerFileType("ZIP mods") { Patterns = new[] { "*.zip" } },
                 new FilePickerFileType("All files") { Patterns = new[] { "*" } },
             },
         });
@@ -247,7 +247,7 @@ public partial class MainWindow
             lines.Add(outcome.ConfigPath is null
                 ? "No config file declared — variables stay saved in the app."
                 : $"Variables written to {outcome.ConfigPath} in the target folder.");
-            await Dialogs.Info(this, "Package deployed", string.Join("\n", lines));
+            await Dialogs.Info(this, "Mod deployed", string.Join("\n", lines));
             NotifyUndoAvailable($"{mod.Name} deployed.");
         }
         catch (Exception exception)
@@ -265,7 +265,7 @@ public partial class MainWindow
         var mod = _viewModel.Get(_selectedModId);
         if (mod is not { Installed: true })
         {
-            await Dialogs.Info(this, "Nothing to check", "Select a deployed package first.");
+            await Dialogs.Info(this, "Nothing to check", "Select a deployed mod first.");
             return;
         }
 
@@ -331,7 +331,7 @@ public partial class MainWindow
         var mod = _viewModel.Get(_selectedModId);
         if (mod is not { Installed: true })
         {
-            await Dialogs.Info(this, "Nothing to repair", "Select a deployed package first.");
+            await Dialogs.Info(this, "Nothing to repair", "Select a deployed mod first.");
             return;
         }
 
@@ -400,7 +400,7 @@ public partial class MainWindow
                 AllowMultiple = false,
                 FileTypeFilter = new[]
                 {
-                    new FilePickerFileType("ZIP packages") { Patterns = new[] { "*.zip" } },
+                    new FilePickerFileType("ZIP mods") { Patterns = new[] { "*.zip" } },
                     new FilePickerFileType("All files") { Patterns = new[] { "*" } },
                 },
             });
@@ -434,7 +434,7 @@ public partial class MainWindow
 
             _selectedModId = replacement.Id;
             RefreshAll();
-            await Dialogs.Info(this, "Package replaced",
+            await Dialogs.Info(this, "Mod replaced",
                 $"{replacement.Name} {replacement.Version} is in the library"
                 + (replacement.Installed ? " and deployed." : "."));
         }
@@ -472,7 +472,7 @@ public partial class MainWindow
         bool configSyncOnly = _viewModel.Mods.Any(HasConfigDestination);
         if (plans.Count == 0 && !configSyncOnly)
         {
-            await Dialogs.Info(this, "Nothing to deploy", "No enabled packages with deployable files were found.");
+            await Dialogs.Info(this, "Nothing to deploy", "No enabled mods with deployable files were found.");
             return;
         }
 
@@ -492,7 +492,31 @@ public partial class MainWindow
                 combined.IntegrityError ??= candidatePlan.IntegrityError;
             }
 
-            combined.Warnings.Add("Totals are per package; later packages may add backups for earlier packages' files.");
+            combined.Warnings.Add("Totals are per mod; later mods may add backups for earlier mods' files.");
+            try
+            {
+                var enabledMods = _viewModel.Mods.Where(mod => mod.Enabled).ToList();
+                DependencyPlan dependencies = DependencyResolver.Resolve(enabledMods, _viewModel.Mods);
+                foreach (string missing in dependencies.Missing.Take(8))
+                {
+                    combined.Warnings.Add($"Missing requirement: {missing} is not in the library.");
+                }
+
+                foreach (string disabled in dependencies.Disabled.Take(8))
+                {
+                    combined.Warnings.Add($"Disabled requirement: {disabled} is installed but disabled.");
+                }
+
+                foreach (string cycle in dependencies.Cycles.Take(4))
+                {
+                    combined.Warnings.Add($"Dependency cycle around: {cycle}");
+                }
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("Dependency pre-check skipped: " + exception.Message);
+            }
+
             if (!await Dialogs.DeployPlan(this, "Deploy enabled packages", combined))
             {
                 return;
@@ -530,6 +554,12 @@ public partial class MainWindow
             if (summary.Failed.Count > 0)
             {
                 lines.Add("\nFailed:\n" + string.Join("\n", summary.Failed.Take(6).Select(item => $"• {item.Name}: {item.Why}")));
+            }
+
+            if (summary.BudgetWarnings.Count > 0)
+            {
+                lines.Add("\nPerformance notes:\n"
+                    + string.Join("\n", summary.BudgetWarnings.Take(6).Select(note => "• " + note)));
             }
 
             await Dialogs.Info(this, summary.Failed.Count > 0 ? "Finished with problems" : "Load complete",
@@ -626,7 +656,7 @@ public partial class MainWindow
         try
         {
             PackageVerification result = await _viewModel.VerifyAsync(mod);
-            await Dialogs.Info(this, result.Matches ? "Package verification" : "Verification failed", result.Message);
+            await Dialogs.Info(this, result.Matches ? "Mod verification" : "Verification failed", result.Message);
         }
         finally
         {
@@ -763,7 +793,7 @@ public partial class MainWindow
         {
             int restored = await _viewModel.UnloadAsync(mod, targetDir);
             RefreshAll();
-            await Dialogs.Info(this, "Package unloaded", $"Unload complete. {restored} original file(s) restored.");
+            await Dialogs.Info(this, "Mod unloaded", $"Unload complete. {restored} original file(s) restored.");
         }
         catch (Exception exception)
         {
@@ -780,7 +810,7 @@ public partial class MainWindow
         if (Settings.ConfirmDelete)
         {
             bool confirmed = await Dialogs.Confirm(this, "Remove mod",
-                "Remove this package from the library?\n\nUnload it first if it is currently deployed.", "Remove", true);
+                "Remove this mod from the library?\n\nUnload it first if it is currently deployed.", "Remove", true);
             if (!confirmed)
             {
                 return;
@@ -921,26 +951,6 @@ public partial class MainWindow
         }
     }
 
-    private async Task ShowConflictsAsync()
-    {
-        var conflicts = _viewModel.Conflicts();
-        if (conflicts.Count == 0)
-        {
-            await Dialogs.Info(this, "Conflict scan", "No destination conflicts found.");
-            return;
-        }
-
-        string text = string.Join("\n\n", conflicts.Take(15)
-            .Select(conflict =>
-            {
-                string winner = ConflictResolver.WinnerName(conflict, _viewModel.Mods);
-                string loser = ConflictResolver.LoserName(conflict, _viewModel.Mods);
-                string reason = conflict.WinnerId.Length > 0 ? " (pinned)" : "";
-                return $"{conflict.Destination}\n  {loser} → {winner}{reason}";
-            }));
-        await Dialogs.Info(this, "Conflict scan", text);
-    }
-
     private async Task ChooseTargetAsync()
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
@@ -1029,12 +1039,52 @@ public partial class MainWindow
             return;
         }
 
+        var currentMods = _viewModel.Mods;
+        var byId = currentMods.ToDictionary(mod => mod.Id, StringComparer.Ordinal);
+        int willEnable = 0;
+        int willDisable = 0;
+        int willUnload = 0;
+        int willDeploy = 0;
+        foreach (var (id, wanted) in profile.Enabled)
+        {
+            if (!byId.TryGetValue(id, out ModRecord? current))
+            {
+                continue;
+            }
+
+            if (wanted && !current.Enabled)
+            {
+                willEnable++;
+                if (current.Installed)
+                {
+                    willDeploy++;
+                }
+            }
+            else if (!wanted && current.Enabled)
+            {
+                willDisable++;
+                if (current.Installed)
+                {
+                    willUnload++;
+                }
+            }
+        }
+
+        var diff = new List<string>
+        {
+            $"Apply “{profile.Name}” and make the target match it?",
+            "",
+            $"• {willEnable} mod(s) will be enabled",
+            $"• {willDisable} mod(s) will be disabled",
+            $"• {willUnload} deployed mod(s) will be unloaded",
+            $"• {willDeploy} enabled mod(s) will be deployed",
+            "",
+            "Mods that already match are left untouched.",
+        };
         bool confirmed = await Dialogs.Confirm(
             this,
             "Switch profile",
-            $"Apply \u201c{profile.Name}\u201d and make the target match it?\n\n"
-            + "Packages this profile disables are unloaded; enabled packages that are not deployed are added. "
-            + "Packages that already match are left untouched.",
+            string.Join("\n", diff),
             "Switch");
         if (!confirmed)
         {
@@ -1073,6 +1123,10 @@ public partial class MainWindow
             await Dialogs.Info(this,
                 result.Failed.Count > 0 ? "Switched with problems" : "Profile switched",
                 string.Join("\n", lines));
+            if (result.Failed.Count == 0)
+            {
+                NotifyUndoAvailable($"Switched to “{profile.Name}”.");
+            }
         }
         catch (Exception exception)
         {

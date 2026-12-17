@@ -422,7 +422,7 @@ public partial class MainWindow : Window
         Button deploy = Ui.BusyBtn("Deploy enabled", LoadAllAsync, "soft",
             "Deploy every enabled mod in load order (Ctrl+D).", Icons.Deploy);
         Button add = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
-            "Import a package, fetch a download link, or build a mod from your own files.", Icons.Import);
+            "Import a mod, fetch a download link, or build one from your own files.", Icons.Import);
 
         var actions = Ui.HStack(8);
         actions.VerticalAlignment = VerticalAlignment.Center;

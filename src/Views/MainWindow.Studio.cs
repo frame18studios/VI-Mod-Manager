@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Automation;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -64,13 +65,13 @@ public partial class MainWindow
                 chosen = ImportFromUrlAsync;
                 dialog.Close();
             }), 1, 0);
-        Place(OptionCard(Icons.Build, "Create a mod", "Package your own files.",
+        Place(OptionCard(Icons.Build, "Create a mod", "Bundle your own files.",
             () =>
             {
                 chosen = CreateModAsync;
                 dialog.Close();
             }), 0, 1);
-        Place(OptionCard(Icons.Assets, "Browse assets", "Replace one file inside a package.",
+        Place(OptionCard(Icons.Assets, "Browse assets", "Replace one file inside a mod.",
             () =>
             {
                 chosen = () =>
@@ -109,7 +110,18 @@ public partial class MainWindow
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         card.Classes.Add("preset-card");
+        card.Focusable = true;
+        AutomationProperties.SetName(card, $"{title}. {detail}");
+        AutomationProperties.SetHelpText(card, "Enter picks this option.");
         card.PointerPressed += (_, _) => pick();
+        card.KeyDown += (_, args) =>
+        {
+            if (args.Key is Key.Enter or Key.Space)
+            {
+                args.Handled = true;
+                pick();
+            }
+        };
         return card;
     }
 
@@ -568,7 +580,8 @@ public partial class MainWindow
 
         if (startFetch)
         {
-            dialog.Opened += (_, _) => Dispatcher.UIThread.Post(() => _ = FetchAsync());
+            dialog.Opened += (_, _) =>
+                Dispatcher.UIThread.Post(() => Ui.RunGuarded(dialog, "Fetch", FetchAsync));
         }
 
         try

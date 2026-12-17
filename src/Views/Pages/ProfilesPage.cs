@@ -61,9 +61,16 @@ public partial class MainWindow
 
             var info = Ui.VStack(4);
             Grid.SetColumn(info, 1);
-            info.Children.Add(Ui.Text(profile.Name, null, false, 14, FontWeight.SemiBold));
+            var nameRow = Ui.HStack(8);
+            nameRow.Children.Add(Ui.Text(profile.Name, null, false, 14, FontWeight.SemiBold));
+            if (string.Equals(Settings.AppliedProfile, profile.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                nameRow.Children.Add(Ui.Badge("Applied", "good"));
+            }
+
+            info.Children.Add(nameRow);
             info.Children.Add(Ui.Muted(
-                $"{profile.CreatedAt}  ·  {profile.Enabled.Count} package(s)  ·  {profile.Config.Sum(entry => entry.Value.Count)} value(s)",
+                $"{profile.CreatedAt}  ·  {profile.Enabled.Count} mod(s)  ·  {profile.Config.Sum(entry => entry.Value.Count)} value(s)",
                 false, 11.5));
             grid.Children.Add(info);
 
@@ -124,6 +131,8 @@ public partial class MainWindow
             "Choose a .vmmpack and the folder holding its package zips")));
         importRow.Children.Add(Spaced(Ui.BusyBtn("Import modpack…", ImportModpackAsync, "soft chip",
             "Apply a .vmmpack to packages already in the library")));
+        importRow.Children.Add(Spaced(Ui.BusyBtn("Import MO2 modlist…", ImportMo2BridgeAsync, "ghost chip",
+            "Convert a Mod Organizer 2 profile list into a collection")));
         importBody.Children.Add(importRow);
         root.Children.Add(importCard);
 
@@ -277,9 +286,17 @@ public partial class MainWindow
         string extra = resolution.ExtraFiles.Count > 0
             ? $" {resolution.ExtraFiles.Count} other zip(s) in the folder are not part of this collection."
             : "";
+        var problems = resolution.Matches
+            .Where(match => match.Status != "present")
+            .Take(8)
+            .Select(match => $"{match.Entry.Name} ({match.Status})")
+            .ToList();
+        string problemList = problems.Count > 0
+            ? "\n\nNot imported: " + string.Join(", ", problems)
+            : "";
         bool confirmed = await Dialogs.Confirm(this, "Offline collection",
             $"“{document.Name}” has {resolution.PresentCount} present package(s) in that folder, "
-            + $"{resolution.MissingCount} missing and {resolution.MismatchCount} mismatched.{extra}\n\n"
+            + $"{resolution.MissingCount} missing and {resolution.MismatchCount} mismatched.{extra}{problemList}\n\n"
             + "Present packages are imported into your library, then the collection's load order and settings are applied. "
             + "Hash-pinned packages are verified; name-only matches are flagged in the result. Nothing is downloaded, "
             + "and files are not modified outside the library.",
@@ -418,6 +435,91 @@ public partial class MainWindow
         catch (Exception exception)
         {
             await Dialogs.Info(this, "Could not apply modpack", exception.Message);
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private async Task ImportMo2BridgeAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a Mod Organizer 2 modlist.txt",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("MO2 mod list") { Patterns = new[] { "modlist.txt", "*.txt" } },
+                new FilePickerFileType("All files") { Patterns = new[] { "*" } },
+            },
+        });
+        string? path = files.Count == 0 ? null : files[0].TryGetLocalPath();
+        if (path is null)
+        {
+            return;
+        }
+
+        ModpackDocument document;
+        try
+        {
+            document = await Task.Run(() => ImportBridges.ReadMo2Profile(path));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not read the MO2 list", exception.Message);
+            return;
+        }
+
+        var save = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save the imported collection",
+            SuggestedFileName = "mo2-import" + ModpackBundles.Extension,
+            DefaultExtension = "vmmpack",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("VI Mod Manager modpack") { Patterns = new[] { "*.vmmpack" } },
+            },
+        });
+        string? destination = save?.TryGetLocalPath();
+        if (destination is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => ModpackBundles.Write(destination, document));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not write the collection", exception.Message);
+            return;
+        }
+
+        bool apply = await Dialogs.Confirm(this, "MO2 list converted",
+            $"Wrote {document.Entries.Count} entr(ies) to\n{destination}\n\n"
+            + "Apply its enabled states and saved settings to matching mods now?",
+            "Apply");
+        if (!apply)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginBusy("Applying the MO2 collection…");
+            ModpackApplyResult result = await Task.Run(() => _viewModel.ApplyModpack(document));
+            RefreshAll();
+            await Dialogs.Info(this, "MO2 collection applied",
+                $"{result.Applied} mod(s) matched your library."
+                + (result.Missing.Count > 0
+                    ? $"\n{result.Missing.Count} listed mod(s) are not in the library yet."
+                    : ""));
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not apply the collection", exception.Message);
         }
         finally
         {

@@ -186,6 +186,10 @@
     <Setter Property="BorderBrush" Value="{DynamicResource AccentLineBrush}" />
   </Style>
 
+  <Style Selector="Border.preset-card:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+  </Style>
+
   <Style Selector="Border.preset-card.selected">
     <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
@@ -259,6 +263,10 @@
   <Style Selector="Border.palette-row.highlight">
     <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentLineBrush}" />
+  </Style>
+  <Style Selector="Border.palette-row:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Background" Value="{DynamicResource PanelHoverBrush}" />
   </Style>
 
   <!-- ================================================================ badges -->

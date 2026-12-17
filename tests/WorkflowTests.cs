@@ -107,6 +107,30 @@ public sealed class WorkflowTests : IDisposable
     }
 
     [Fact]
+    public void SourceLinkAcceptsOnlyHttpsAndCanBeCleared()
+    {
+        ModManager manager = NewManager();
+        var (mod, _) = manager.ImportPackage(Package(_root, "source-link", """
+        {
+          "id": "source-link",
+          "name": "Source Link",
+          "files": [ { "source": "a.txt", "destination": "a.txt" } ]
+        }
+        """, ("a.txt", "A")));
+
+        Assert.Throws<InvalidOperationException>(() => manager.SetSourceUrl(mod, "http://example.com/mod.zip"));
+        Assert.Throws<InvalidOperationException>(() => manager.SetSourceUrl(mod, "not a url"));
+        Assert.Equal("", mod.SourceUrl);
+
+        manager.SetSourceUrl(mod, "https://example.com/mod.zip");
+        Assert.Equal("https://example.com/mod.zip", mod.SourceUrl);
+        Assert.Equal("https://example.com/mod.zip", manager.Get(mod.Id)!.SourceUrl);
+
+        manager.SetSourceUrl(mod, "");
+        Assert.Equal("", mod.SourceUrl);
+    }
+
+    [Fact]
     public void SavedTargetsAreDeduplicatedCappedAndForgettable()
     {
         var settings = new AppSettings();

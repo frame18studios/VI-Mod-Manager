@@ -21,7 +21,6 @@ public partial class MainWindow
         var actions = new WrapPanel();
         actions.Children.Add(Spaced(Ui.BusyBtn("Deploy enabled", LoadAllAsync, "primary", null, Icons.Deploy)));
         actions.Children.Add(Spaced(Ui.BusyBtn("Unload all", UnloadAllAsync, "danger")));
-        actions.Children.Add(Spaced(Ui.BusyBtn("Scan conflicts", ShowConflictsAsync, "ghost", null, Icons.Warning)));
         root.Children.Add(actions);
 
         var queueBody = Ui.VStack(12);
@@ -155,8 +154,8 @@ public partial class MainWindow
                 }, "ghost chip")));
             }
 
-            choices.Children.Add(Spaced(Ui.Btn("Explain",
-                () => _ = ShowConflictExplanationAsync(node), "ghost chip",
+            choices.Children.Add(Spaced(Ui.BusyBtn("Explain",
+                () => ShowConflictExplanationAsync(node), "ghost chip",
                 "Show who writes which keys and where they disagree")));
             _conflictPanel.Children.Add(choices);
         }
@@ -177,8 +176,8 @@ public partial class MainWindow
             var row = Ui.HStack(10);
             row.Children.Add(Ui.Badge("Patch", "warn"));
             row.Children.Add(Ui.Mono($"{patchNode.Destination}  →  {patchNode.WinnerName}", true));
-            row.Children.Add(Ui.Btn("Explain",
-                () => _ = ShowPatchExplanationAsync(patchNode), "ghost chip",
+            row.Children.Add(Ui.BusyBtn("Explain",
+                () => ShowPatchExplanationAsync(patchNode), "ghost chip",
                 "Show which keys clash"));
             _conflictPanel.Children.Add(row);
         }

@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Automation;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -44,6 +45,8 @@ public partial class MainWindow
         var packageBlock = Ui.VStack(4);
         packageBlock.Children.Add(Ui.Overline("MOD"));
         _assetPackageBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(_assetPackageBox, "Mod whose files are shown");
+        AutomationProperties.SetHelpText(_assetPackageBox, "Use Up and Down to change the mod.");
         _assetPackageBox.SelectionChanged += (_, _) =>
         {
             if (!_assetRefreshing)
@@ -269,6 +272,7 @@ public partial class MainWindow
                 CornerRadius = new CornerRadius(9),
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Margin = new Thickness(0, 0, 0, 2),
+                Focusable = true,
             };
             row.Classes.Add("palette-row");
             if (_assetSelected?.Source == entry.Source)
@@ -277,7 +281,17 @@ public partial class MainWindow
             }
 
             ToolTip.SetTip(row, entry.Source);
+            AutomationProperties.SetName(row,
+                $"{entry.Destination}. {TypeLabel(entry.Destination)}. {PackageFetcher.FormatBytes(entry.Size)}.");
+            AutomationProperties.SetHelpText(row, "Enter opens this file's details.");
             var captured = entry;
+            void OpenEntry()
+            {
+                _assetSelected = captured;
+                RenderAssetList();
+                RenderAssetDetail();
+            }
+
             row.PointerPressed += (_, args) =>
             {
                 if (!args.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
@@ -285,9 +299,15 @@ public partial class MainWindow
                     return;
                 }
 
-                _assetSelected = captured;
-                RenderAssetList();
-                RenderAssetDetail();
+                OpenEntry();
+            };
+            row.KeyDown += (_, args) =>
+            {
+                if (args.Key is Key.Enter or Key.Space)
+                {
+                    args.Handled = true;
+                    OpenEntry();
+                }
             };
 
             _assetListPanel.Children.Add(row);

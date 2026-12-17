@@ -56,7 +56,7 @@ public partial class MainWindow
                 $"{listWidth.ToString(CultureInfo.InvariantCulture)},6,*"),
         };
 
-        var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto") };
+        var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*") };
         var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         headerRow.Children.Add(Ui.H2("Mods"));
         _libraryCount = Ui.Kicker("0 mods");
@@ -151,20 +151,6 @@ public partial class MainWindow
         };
         Grid.SetRow(listScroll, 4);
         leftGrid.Children.Add(listScroll);
-
-        var importRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        var addMods = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary chip",
-            "Import files, fetch a download link, or create a package.", Icons.Import);
-        addMods.HorizontalAlignment = HorizontalAlignment.Stretch;
-        addMods.Margin = new Thickness(0, 0, 5, 0);
-        var addFolder = Ui.BusyBtn("Import folder", ImportFolderAsync, "ghost chip", "Pack an unpacked folder.");
-        addFolder.HorizontalAlignment = HorizontalAlignment.Stretch;
-        addFolder.Margin = new Thickness(5, 0, 0, 0);
-        Grid.SetColumn(addFolder, 1);
-        importRow.Children.Add(addMods);
-        importRow.Children.Add(addFolder);
-        Grid.SetRow(importRow, 5);
-        leftGrid.Children.Add(importRow);
 
         var left = Ui.Panel(leftGrid, "panel-soft", new Thickness(16));
         left.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -674,11 +660,9 @@ public partial class MainWindow
             _configDirty = false;
             var empty = Ui.VStack(10);
             empty.Children.Add(Ui.H2("No mod selected"));
-            var btns = Ui.HStack(10);
-            btns.Children.Add(Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
-                "Import files, fetch a download link, or create a mod.", Icons.Import));
-            btns.Children.Add(Ui.BusyBtn("Import folder", ImportFolderAsync, "ghost"));
-            empty.Children.Add(btns);
+            empty.Children.Add(Ui.Btn("Open Add mods →",
+                () => Ui.RunGuarded(this, "Add mods", ShowAddModsAsync), "link",
+                "Import files, fetch a download link, or build a mod"));
             _detailPanel.Children.Add(Ui.Panel(empty, "panel-accent"));
             return;
         }
@@ -936,6 +920,17 @@ public partial class MainWindow
         if (variableCount > 0)
         {
             badges.Children.Add(Ui.Badge($"{variableCount} value(s)", "accent"));
+        }
+
+        if (mod.InstalledFiles.Count > 0)
+        {
+            badges.Children.Add(Ui.Badge($"{mod.InstalledFiles.Count} deployed file(s)", "good"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(mod.InstallId))
+        {
+            string install = mod.InstallId;
+            badges.Children.Add(Ui.Badge("Install " + (install.Length > 8 ? install[..8] : install)));
         }
 
         body.Children.Add(badges);
@@ -1258,6 +1253,23 @@ public partial class MainWindow
     private Border BuildFilesCard(ModRecord mod)
     {
         var (card, body) = SectionCard("Deployable files");
+        try
+        {
+            var patches = TextPatches.Parse(_viewModel.ManifestFor(mod));
+            if (patches.Count > 0)
+            {
+                body.Children.Add(Ui.Banner("info",
+                    $"{patches.Count} declared text patch(es)",
+                    "Targets: " + string.Join(", ", patches.Select(patch => patch.File).Take(6))
+                    + ". The manager applies key/value edits; it never executes package code."));
+            }
+        }
+        catch (Exception exception)
+        {
+            body.Children.Add(Ui.Muted(
+                "Text patch declarations could not be read: " + exception.Message, true, 11));
+        }
+
         List<PackageFile> files;
         try
         {

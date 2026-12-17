@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -216,6 +217,9 @@ public partial class MainWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
         ToolTip.SetTip(_colorWheel, "Click the wheel to choose hue and saturation.");
+        AutomationProperties.SetName(_colorWheel, "Accent colour wheel");
+        AutomationProperties.SetHelpText(_colorWheel,
+            "Click or drag to choose hue and saturation. Use the brightness slider for lightness.");
         _colorWheel.ColorChanged += OnColorWheelChanged;
         pickerLayout.Children.Add(_colorWheel);
 
@@ -258,6 +262,9 @@ public partial class MainWindow
             IsSnapToTickEnabled = false,
             Value = 1,
         };
+        AutomationProperties.SetName(_colorBrightness, "Colour brightness");
+        AutomationProperties.SetHelpText(_colorBrightness,
+            "Adjusts how light or dark the selected colour token is.");
         _colorBrightness.PropertyChanged += (_, args) =>
         {
             if (args.Property == Slider.ValueProperty)
@@ -326,6 +333,9 @@ public partial class MainWindow
             IsSnapToTickEnabled = true,
             Value = _services.Settings.Current.FontSize,
         };
+        AutomationProperties.SetName(_fontSizeSlider, "Text size");
+        AutomationProperties.SetHelpText(_fontSizeSlider,
+            "Scales every text style from 10 to 16 pixels. Lists rebuilt later scale too.");
         _fontSizeSlider.PropertyChanged += (_, args) =>
         {
             if (args.Property == Slider.ValueProperty)
@@ -378,10 +388,21 @@ public partial class MainWindow
 
         var card = new Border { Width = 178, Child = body };
         card.Classes.Add("preset-card");
+        card.Focusable = true;
+        AutomationProperties.SetName(card, $"{preset.Name} theme. {preset.Tagline}");
+        AutomationProperties.SetHelpText(card, "Enter applies this theme.");
         card.PointerPressed += (_, args) =>
         {
             if (args.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
             {
+                ApplyPreset(preset);
+            }
+        };
+        card.KeyDown += (_, args) =>
+        {
+            if (args.Key is Key.Enter or Key.Space)
+            {
+                args.Handled = true;
                 ApplyPreset(preset);
             }
         };
@@ -438,7 +459,7 @@ public partial class MainWindow
 
             _services.Settings.Current.StartPage = value;
             _services.Settings.Save();
-        });
+        }, "Start page");
         _startPageCombo.HorizontalAlignment = HorizontalAlignment.Right;
         _startPageCombo.MinWidth = 180;
         startBody.Children.Add(ToggleRow("Start page", null, _startPageCombo, stretchValue: true));
@@ -493,6 +514,9 @@ public partial class MainWindow
                 AppSettings.MinDownloadMb,
                 AppSettings.MaxDownloadMbLimit),
         };
+        AutomationProperties.SetName(_downloadLimit, "Largest accepted download in MB");
+        AutomationProperties.SetHelpText(_downloadLimit,
+            "Downloads larger than this are refused before any bytes are written.");
         _downloadLimit.PropertyChanged += (_, args) =>
         {
             if (args.Property != Slider.ValueProperty || _suppressSettingEvents)
@@ -563,8 +587,8 @@ public partial class MainWindow
             })));
         linkBody.Children.Add(Ui.Muted(
             "Checks read public HTTPS response headers only. No downloads, logins, CAPTCHA solving or paywall bypassing; "
-            + "a changed header flags a possible update, never a confirmed version.", true, 11));
-        linkBody.Children.Add(Ui.BusyBtn("Check for updates", CheckUpdatesAsync, "soft chip"));
+            + "a changed header flags a possible update, never a confirmed version. Run checks from the Updates button in the Library.",
+            true, 11));
         root.Children.Add(linkCard);
 
         var (recentCard, recentBody) = SectionCard("Recent links");
@@ -752,11 +776,6 @@ public partial class MainWindow
         logBody.Children.Add(Ui.Kicker(AppInfo.DisplayVersion + " · " + AppInfo.Channel));
         logBody.Children.Add(Ui.Muted(AppInfo.SigningStatus, true, 11.5));
         logBody.Children.Add(Ui.Rule(6, 4));
-        // Local-only diagnostics bundle for support; nothing is uploaded.
-        var diagRow = new WrapPanel();
-        diagRow.Children.Add(Spaced(Ui.BusyBtn("Create diagnostics bundle", CreateDiagnosticsBundleAsync, "chip",
-            "Local ZIP of logs + a redacted snapshot; nothing is uploaded")));
-        logBody.Children.Add(diagRow);
 
         var logRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _logPathText = Ui.Mono(AppLog.FilePath ?? "Logging is not configured.", true);
@@ -1087,6 +1106,9 @@ public partial class MainWindow
 
     private static Border ToggleRow(string title, string? help, Control control, bool stretchValue = false)
     {
+        AutomationProperties.SetName(control, title);
+        AutomationProperties.SetHelpText(control, string.IsNullOrWhiteSpace(help) ? title : help);
+
         var text = Ui.VStack(3);
         text.Children.Add(Ui.Text(title, null, true, 13, FontWeight.SemiBold));
         if (!string.IsNullOrWhiteSpace(help))
@@ -1336,7 +1358,7 @@ public partial class MainWindow
     private async Task ResetSettingsAsync()
     {
         bool confirmed = await Dialogs.Confirm(this, "Reset appearance",
-            "Restore the Pink palette, rounded corners, comfortable spacing and the default text size?", "Reset");
+            "Restore the default palette, rounded corners, comfortable spacing and the default text size?", "Reset");
         if (!confirmed)
         {
             return;
