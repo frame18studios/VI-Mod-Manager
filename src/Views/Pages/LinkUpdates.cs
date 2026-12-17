@@ -12,7 +12,7 @@ public partial class MainWindow
         if (!Settings.EnableUpdateChecks)
         {
             await Dialogs.Info(this, "Update checks are off",
-                "Turn on “Allow source link checks” in Settings → Downloads first. Nothing was sent.");
+                "Turn on “Allow source link checks” in Settings → Downloads & updates first. Nothing was sent.");
             return;
         }
 

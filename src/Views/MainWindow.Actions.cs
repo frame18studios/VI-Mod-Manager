@@ -799,21 +799,52 @@ public partial class MainWindow
         }
     }
 
-    private async Task SaveVariablesAsync(ModRecord mod)
+    private async Task<bool> SaveVariablesAsync(ModRecord mod)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var declared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (field, read) in _fieldReaders)
         {
+            declared.Add(field.Key);
             values[field.Key] = read();
         }
 
+        var problems = new List<string>();
+        var customKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (_, keyBox, valueBox) in _customRows)
         {
             string key = keyBox.Text?.Trim() ?? "";
-            if (key.Length > 0)
+            string value = valueBox.Text ?? "";
+            if (key.Length == 0)
             {
-                values[key] = valueBox.Text ?? "";
+                if (value.Length > 0)
+                {
+                    problems.Add("A custom entry has a value but no key. Give it a key or remove the row.");
+                }
+
+                continue;
             }
+
+            if (declared.Contains(key))
+            {
+                problems.Add($"“{key}” is already a declared field above.");
+                continue;
+            }
+
+            if (!customKeys.Add(key))
+            {
+                problems.Add($"“{key}” appears more than once in the custom entries.");
+                continue;
+            }
+
+            values[key] = value;
+        }
+
+        if (problems.Count > 0)
+        {
+            await Dialogs.Info(this, "Check the custom entries",
+                string.Join("\n", problems.Distinct(StringComparer.Ordinal).Take(8)));
+            return false;
         }
 
         try
@@ -823,11 +854,28 @@ public partial class MainWindow
         catch (Exception exception)
         {
             await Dialogs.Info(this, "Could not save variables", exception.Message);
-            return;
+            return false;
+        }
+
+        _configDirty = false;
+        if (_configDirtyBadge is not null)
+        {
+            _configDirtyBadge.IsVisible = false;
         }
 
         RefreshAll();
         await Dialogs.Info(this, "Variables saved", "Values are stored with this mod.");
+        return true;
+    }
+
+    private async Task SaveAndRedeployAsync(ModRecord mod)
+    {
+        if (!await SaveVariablesAsync(mod))
+        {
+            return;
+        }
+
+        await DeploySelectedAsync();
     }
 
     private async Task ResetVariablesAsync(ModRecord mod)

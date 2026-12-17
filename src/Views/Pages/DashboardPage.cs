@@ -4,8 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using ViModManager.Core;
 using ViModManager.Models;
 
@@ -13,13 +15,59 @@ namespace ViModManager.Views;
 
 public partial class MainWindow
 {
+    private Border _homeStatusPill = null!;
+    private TextBlock _homeStateText = null!;
+    private TextBlock _homeTargetText = null!;
+    private TextBlock _homeProfileText = null!;
+    private TextBlock _homeGameText = null!;
+    private Button _homeUndoButton = null!;
+    private Border? _homeChecklistCard;
+    private StackPanel _homeChecklist = null!;
+
     private Control BuildOverviewPage()
     {
         var root = Ui.VStack(14);
-
+        root.Children.Add(BuildHomeHero());
         root.Children.Add(BuildMetricsCard());
         root.Children.Add(BuildLowerCards());
+        root.Children.Add(BuildSetupChecklistCard());
         return PageScroller(root);
+    }
+
+    /// <summary>State first: what the workspace looks like now and the next actions.</summary>
+    private Border BuildHomeHero()
+    {
+        var body = Ui.VStack(9);
+
+        var top = Ui.HStack(10);
+        _homeStatusPill = Ui.StatusPill("VANILLA", "neutral");
+        top.Children.Add(_homeStatusPill);
+        _homeStateText = Ui.Text("", null, true, 14, FontWeight.SemiBold);
+        _homeStateText.VerticalAlignment = VerticalAlignment.Center;
+        top.Children.Add(_homeStateText);
+        body.Children.Add(top);
+
+        _homeTargetText = Ui.Muted("", true, 11.5);
+        _homeProfileText = Ui.Muted("", true, 11.5);
+        _homeGameText = Ui.Muted("", true, 11.5);
+        body.Children.Add(_homeTargetText);
+        body.Children.Add(_homeProfileText);
+        body.Children.Add(_homeGameText);
+
+        var actions = new WrapPanel();
+        actions.Margin = new Thickness(0, 3, 0, 0);
+        actions.Children.Add(Spaced(Ui.BusyBtn("Deploy enabled", LoadAllAsync, "primary chip",
+            "Deploy every enabled mod in load order (Ctrl+D).", Icons.Deploy)));
+        actions.Children.Add(Spaced(Ui.BusyBtn("Open game", LaunchGameAsync, "soft chip",
+            "Start the game from the game folder. Never automatic.", Icons.Zap)));
+        actions.Children.Add(Spaced(Ui.BusyBtn("Unload all", UnloadAllAsync, "ghost chip",
+            "Restore every backed-up file and unload all mods.")));
+        _homeUndoButton = Ui.BusyBtn("Undo", UndoLastAsync, "ghost chip",
+            "Undo the last reversible action (Ctrl+Z).");
+        actions.Children.Add(Spaced(_homeUndoButton));
+        body.Children.Add(actions);
+
+        return Ui.Panel(body, "panel-accent");
     }
 
     private Border BuildMetricsCard()
@@ -27,10 +75,14 @@ public partial class MainWindow
         var body = Ui.VStack(10);
 
         var metrics = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*,*") };
-        AddStatTile(metrics, 0, Icons.Library, "Packages", _statLibrary = Ui.Stat("0", true));
-        AddStatTile(metrics, 1, Icons.Check, "Enabled", _statEnabled = Ui.Stat("0"));
-        AddStatTile(metrics, 2, Icons.Deploy, "Deployed", _statLoaded = Ui.Stat("0"));
-        AddStatTile(metrics, 3, Icons.Customization, "Values", _statVariables = Ui.Stat("0"));
+        AddStatTile(metrics, 0, Icons.Library, "Mods", _statLibrary = Ui.Stat("0", true),
+            () => Go(Pages.Library), "Open the mod library");
+        AddStatTile(metrics, 1, Icons.Check, "Enabled", _statEnabled = Ui.Stat("0"),
+            () => Go(Pages.Library), "Show enabled mods");
+        AddStatTile(metrics, 2, Icons.Deploy, "Deployed", _statLoaded = Ui.Stat("0"),
+            () => GoTab(Pages.Library, Tabs.LibraryMods), "Show deployed mods");
+        AddStatTile(metrics, 3, Icons.Customization, "Values", _statVariables = Ui.Stat("0"),
+            () => Go(Pages.Library), "Open mod configuration");
         body.Children.Add(metrics);
 
         return Ui.Panel(body, "panel");
@@ -41,7 +93,15 @@ public partial class MainWindow
         var lower = new Grid { ColumnDefinitions = new ColumnDefinitions("1.15*,*") };
 
         var checksBody = Ui.VStack(10);
-        checksBody.Children.Add(Ui.SectionHeader("Checks"));
+        var checksHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        checksHeader.Children.Add(Ui.H2("Needs attention"));
+        var health = Ui.Btn("Health →", () => GoTab(Pages.Home, Tabs.HomeHealth), "link");
+        health.HorizontalAlignment = HorizontalAlignment.Right;
+        health.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(health, 1);
+        checksHeader.Children.Add(health);
+        checksBody.Children.Add(checksHeader);
+        checksBody.Children.Add(Ui.Rule(2, 2));
         _healthContainer = Ui.VStack(8);
         checksBody.Children.Add(_healthContainer);
         lower.Children.Add(Ui.Panel(checksBody, "panel"));
@@ -66,7 +126,19 @@ public partial class MainWindow
         return lower;
     }
 
-    private static void AddStatTile(Grid grid, int column, string icon, string title, TextBlock value)
+    private Border BuildSetupChecklistCard()
+    {
+        var body = Ui.VStack(8);
+        body.Children.Add(Ui.SectionHeader("Finish setup",
+            "Hidden once the target, game folder and first mod are in place."));
+        _homeChecklist = Ui.VStack(6);
+        body.Children.Add(_homeChecklist);
+        _homeChecklistCard = Ui.Panel(body, "panel-soft");
+        return _homeChecklistCard;
+    }
+
+    private void AddStatTile(Grid grid, int column, string icon, string title, TextBlock value,
+        Action? click = null, string? tip = null)
     {
         var header = Ui.HStack(6);
         header.Children.Add(Icons.Tinted(icon, 13, "AccentBrush"));
@@ -76,8 +148,34 @@ public partial class MainWindow
         body.Children.Add(header);
         body.Children.Add(value);
 
-        var tile = new Border { Child = body };
-        tile.Classes.Add("stat-tile");
+        Control tile;
+        if (click is null)
+        {
+            var border = new Border { Child = body };
+            border.Classes.Add("stat-tile");
+            tile = border;
+        }
+        else
+        {
+            var button = new Button
+            {
+                Content = body,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Top,
+                IsTabStop = true,
+            };
+            button.Classes.Add("stat-tile");
+            button.Click += (_, _) => click();
+            AutomationProperties.SetName(button, $"{title}: {value.Text}. Open.");
+            if (tip is not null)
+            {
+                ToolTip.SetTip(button, tip);
+                AutomationProperties.SetHelpText(button, tip);
+            }
+
+            tile = button;
+        }
+
         tile.Margin = new Thickness(column == 0 ? 0 : 5, 0, column == 3 ? 0 : 5, 0);
         Grid.SetColumn(tile, column);
         grid.Children.Add(tile);
@@ -85,106 +183,39 @@ public partial class MainWindow
 
     private void RefreshOverview()
     {
+        if (_statLibrary is null)
+        {
+            return;
+        }
+
         var mods = _viewModel.Mods;
         _statLibrary.Text = mods.Count.ToString(CultureInfo.InvariantCulture);
         _statEnabled.Text = mods.Count(mod => mod.Enabled).ToString(CultureInfo.InvariantCulture);
         _statLoaded.Text = mods.Count(mod => mod.Installed).ToString(CultureInfo.InvariantCulture);
         _statVariables.Text = mods.Sum(SafeVariableCount).ToString(CultureInfo.InvariantCulture);
 
+        if (_homeStatusPill is not null)
+        {
+            GameState state = ComputeGameState();
+            Ui.SetStatusPill(_homeStatusPill, state.StatusText, state.StatusTone);
+            _homeStateText.Text = state.DeploymentText;
+            _homeTargetText.Text = state.TargetText;
+            _homeProfileText.Text = state.ProfileText;
+            _homeGameText.Text = state.GameText;
+            string? undo = _viewModel.UndoLabel;
+            _homeUndoButton.IsEnabled = undo is not null;
+            _homeUndoButton.Content = undo is null ? "Undo" : "Undo: " + undo;
+            AutomationProperties.SetName(_homeUndoButton, undo is null ? "Undo" : "Undo " + undo);
+        }
+
         Ui.Clear(_healthContainer);
-        var checks = new List<(string Text, string? ActionLabel, Action? Action, bool IsWarning)>();
-
-        if (_viewModel.HasCorruptJournal)
+        if (_healthScanning)
         {
-            checks.Add((
-                "Transaction record unreadable: " + _viewModel.RecoveryWarning,
-                "Acknowledge",
-                () =>
-                {
-                    _viewModel.AcknowledgeCorruptJournal();
-                    RefreshAll();
-                },
-                true));
-        }
-        else if (_viewModel.RecoveryWarning is { } recovery)
-        {
-            Action openLog = () =>
-            {
-                string? log = AppLog.FilePath;
-                if (log is not null)
-                {
-                    OpenFolderInExplorer(Path.GetDirectoryName(log)!);
-                }
-                else
-                {
-                    GoTab(Pages.Activity, Tabs.ActivityHistory);
-                }
-            };
-            checks.Add(("Interrupted operation: " + recovery, "Open log →", openLog, true));
+            _healthContainer.Children.Add(Ui.Muted("Scanning deployed files…", true, 11));
         }
 
-        string target = Settings.TargetPath.Trim();
-
-        // Baseline drift: a deployed file changed or vanished outside the manager.
-        if (target.Length > 0 && Directory.Exists(target))
-        {
-            int driftedMods = 0;
-            int driftedFiles = 0;
-            foreach (var deployed in mods.Where(mod => mod.Installed))
-            {
-                BaselineDrift drift = _viewModel.BaselineDrift(deployed, target);
-                if (drift.IsDrifted)
-                {
-                    driftedMods++;
-                    driftedFiles += drift.Files.Count;
-                }
-            }
-
-            if (driftedMods > 0)
-            {
-                checks.Add((
-                    $"{driftedFiles} file(s) in {driftedMods} package(s) changed outside the app.",
-                    "Health →", () => GoTab(Pages.Home, Tabs.HomeHealth), true));
-            }
-        }
-
-        if (mods.Count == 0)
-        {
-            checks.Add(("No packages yet.", "Add mods →", () => _ = ShowAddModsAsync(), false));
-        }
-
-        if (target.Length == 0)
-        {
-            checks.Add(("No target folder.", "Set folder →", () => Go(Pages.Target), true));
-        }
-        else if (!Directory.Exists(target))
-        {
-            checks.Add(("Target folder is missing.", "Fix →", () => Go(Pages.Target), true));
-        }
-
-        int conflicts = _viewModel.Conflicts().Count;
-        if (conflicts > 0)
-        {
-            checks.Add(($"{conflicts} path overlap(s).", "Load order →", () => Go(Pages.LoadOrder), true));
-        }
-
-        int missing = mods.Count(mod => !File.Exists(Path.Combine(_services.ModsDir, mod.Package)));
-        if (missing > 0)
-        {
-            checks.Add(($"{missing} archive(s) missing.", "Library →", () => Go(Pages.Library), true));
-        }
-
-        int duplicates = mods
-            .Where(mod => mod.Sha256.Length > 0)
-            .GroupBy(mod => mod.Sha256, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1)
-            .Sum(group => group.Count() - 1);
-        if (duplicates > 0)
-        {
-            checks.Add(($"{duplicates} duplicate package(s).", "Library →", () => Go(Pages.Library), false));
-        }
-
-        if (checks.Count == 0)
+        HealthSnapshot snapshot = BuildHealthSnapshot();
+        if (snapshot.IsClean)
         {
             var okRow = Ui.HStack(9);
             okRow.Children.Add(Icons.Tinted(Icons.Check, 15, "GoodBrush"));
@@ -193,30 +224,23 @@ public partial class MainWindow
         }
         else
         {
-            foreach (var (text, actionLabel, action, isWarning) in checks)
+            foreach (HealthIssue issue in snapshot.Issues.Take(6))
             {
-                var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-                var icon = Icons.Tinted(isWarning ? Icons.Warning : Icons.Import, 14,
-                    isWarning ? "WarnBrush" : "AccentBrush");
-                icon.Margin = new Thickness(0, 2, 10, 0);
-                rowGrid.Children.Add(icon);
-
-                var msg = Ui.Muted(text, true, 12.5);
-                msg.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(msg, 1);
-                rowGrid.Children.Add(msg);
-
-                if (actionLabel is not null && action is not null)
-                {
-                    var btn = Ui.Btn(actionLabel, action, "link");
-                    btn.Margin = new Thickness(10, 0, 0, 0);
-                    btn.VerticalAlignment = VerticalAlignment.Center;
-                    Grid.SetColumn(btn, 2);
-                    rowGrid.Children.Add(btn);
-                }
-
-                _healthContainer.Children.Add(Ui.Inset(rowGrid, new Thickness(13, 10)));
+                _healthContainer.Children.Add(BuildHealthIssueRow(issue));
             }
+
+            if (snapshot.Issues.Count > 6)
+            {
+                _healthContainer.Children.Add(Ui.Muted(
+                    $"+{snapshot.Issues.Count - 6} more item(s). Open Health for the full list.", true, 11));
+            }
+        }
+
+        RefreshSetupChecklist();
+
+        if (IsActiveTab(Pages.Home, Tabs.HomeOverview))
+        {
+            KickHealthScan();
         }
 
         Ui.Clear(_activityPanel);
@@ -261,6 +285,63 @@ public partial class MainWindow
 
             _activityPanel.Children.Add(Ui.Inset(row, new Thickness(11, 7)));
         }
+    }
+
+    private void RefreshSetupChecklist()
+    {
+        if (_homeChecklist is null || _homeChecklistCard is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_homeChecklist);
+        string target = Settings.TargetPath.Trim();
+        bool targetReady = target.Length > 0 && Directory.Exists(target);
+        string game = GameFolder();
+        bool gameReady = game.Length > 0 && Directory.Exists(game);
+        int modCount = _viewModel.Mods.Count;
+
+        if (targetReady && gameReady && modCount > 0)
+        {
+            _homeChecklistCard.IsVisible = false;
+            return;
+        }
+
+        _homeChecklistCard.IsVisible = true;
+        AddChecklistRow("Target folder", targetReady,
+            targetReady ? target : "Choose where deployed files go.",
+            "Choose…", () => Go(Pages.Target));
+        AddChecklistRow("Game folder", gameReady,
+            gameReady ? game : "Optional: needed for loader, launch and save tools.",
+            "Set up…", () => GoTab(Pages.Game, Tabs.GameIntegration));
+        AddChecklistRow("First mod", modCount > 0,
+            modCount > 0 ? $"{modCount} mod(s) in the library." : "Import a package, folder or link.",
+            "Add mods…", () => Ui.RunGuarded(this, "Add mods", ShowAddModsAsync));
+    }
+
+    private void AddChecklistRow(string title, bool done, string detail, string actionLabel, Action action)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var icon = Icons.Tinted(done ? Icons.Check : Icons.Info, 14, done ? "GoodBrush" : "MutedBrush");
+        icon.Margin = new Thickness(0, 2, 10, 0);
+        row.Children.Add(icon);
+
+        var info = Ui.VStack(1);
+        info.Children.Add(Ui.Text(title, null, false, 12.5, Avalonia.Media.FontWeight.SemiBold));
+        info.Children.Add(Ui.Muted(detail, true, 10.5));
+        Grid.SetColumn(info, 1);
+        row.Children.Add(info);
+
+        if (!done)
+        {
+            var button = Ui.Btn(actionLabel, action, "link");
+            button.VerticalAlignment = VerticalAlignment.Center;
+            button.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(button, 2);
+            row.Children.Add(button);
+        }
+
+        _homeChecklist.Children.Add(row);
     }
 
     private int SafeVariableCount(Models.ModRecord mod)

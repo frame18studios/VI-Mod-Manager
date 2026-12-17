@@ -661,6 +661,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (control && args.Key == Key.S && _configDirty && _viewModel.Get(_selectedModId) is { } modToSave)
+        {
+            args.Handled = true;
+            await SaveVariablesAsync(modToSave);
+            return;
+        }
+
         if (control)
         {
             int digit = (int)args.Key - (int)Key.D1;
@@ -720,6 +727,7 @@ public partial class MainWindow : Window
             ("Ctrl F", "Search the current list (Library by default)"),
             ("Ctrl D", "Deploy every enabled mod"),
             ("Ctrl Z", "Undo the last reversible action (skipped while typing)"),
+            ("Ctrl S", "Save the open configuration values"),
             ("Ctrl 1…8", "Jump to a destination in sidebar order"),
             ("F5", "Refresh workspace data"),
             ("F1 or ?", "Open this shortcut sheet"),
@@ -954,63 +962,13 @@ public partial class MainWindow : Window
         try
         {
             string target = Settings.TargetPath.Trim();
-            var installedIds = _viewModel.Mods.Where(mod => mod.Installed).Select(mod => mod.Id).ToList();
-            var enabledIds = _viewModel.Mods.Where(mod => mod.Enabled).Select(mod => mod.Id).ToList();
-            var result = await Task.Run(() =>
-            {
-                int driftedMods = 0;
-                int driftedFiles = 0;
-                int missingDeps = 0;
-                if (target.Length > 0 && Directory.Exists(target))
-                {
-                    foreach (string id in installedIds)
-                    {
-                        ModRecord? record = _viewModel.Get(id);
-                        if (record is null)
-                        {
-                            continue;
-                        }
 
-                        try
-                        {
-                            BaselineDrift drift = _viewModel.BaselineDrift(record, target);
-                            if (drift.IsDrifted)
-                            {
-                                driftedMods++;
-                                driftedFiles += drift.Files.Count;
-                            }
-                        }
-                        catch (Exception exception)
-                        {
-                            AppLog.Warn($"Drift scan skipped for '{record.Name}': {exception.Message}");
-                        }
-                    }
-                }
-
-                foreach (string id in enabledIds)
-                {
-                    ModRecord? record = _viewModel.Get(id);
-                    if (record is null)
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        missingDeps += _viewModel.RequirementWarnings(record).Count;
-                    }
-                    catch (Exception exception)
-                    {
-                        AppLog.Warn($"Requirement scan skipped for '{record.Name}': {exception.Message}");
-                    }
-                }
-
-                return (driftedMods, driftedFiles, missingDeps);
-            });
-
-            _shellDriftMods = result.driftedMods;
-            _shellDriftFiles = result.driftedFiles;
-            _shellMissingDeps = result.missingDeps;
+            // The health scan already walks deployed baselines and requirements off the UI
+            // thread; the shell reuses its result instead of scanning the same files twice.
+            await EnsureHealthScanAsync();
+            _shellDriftMods = _driftCache.Count;
+            _shellDriftFiles = _driftCache.Values.Sum(drift => drift.Files.Count);
+            _shellMissingDeps = _healthRequirementWarnings;
             _shellDriftPath = target;
             RefreshShellState();
         }
@@ -1157,6 +1115,31 @@ public partial class MainWindow : Window
     }
 
     private void SelectMod(string modId)
+    {
+        if (_configDirty && !string.Equals(modId, _selectedModId, StringComparison.Ordinal))
+        {
+            Ui.RunGuarded(this, "Unsaved changes", () => ConfirmSelectModAsync(modId));
+            return;
+        }
+
+        SelectModCore(modId);
+    }
+
+    private async Task ConfirmSelectModAsync(string modId)
+    {
+        bool discard = await Dialogs.Confirm(this, "Unsaved changes",
+            "The open configuration form has unsaved values. Discard them and open the other mod?",
+            "Discard", true);
+        if (!discard)
+        {
+            return;
+        }
+
+        _configDirty = false;
+        SelectModCore(modId);
+    }
+
+    private void SelectModCore(string modId)
     {
         _selectedModId = modId;
         if (_pageIndex == Pages.Library && IsActiveTab(Pages.Library, Tabs.LibraryMods))

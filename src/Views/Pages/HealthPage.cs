@@ -16,8 +16,6 @@ namespace ViModManager.Views;
 
 public partial class MainWindow
 {
-    private sealed record HealthIssue(string Text, string ActionLabel, Action Action, bool IsWarning);
-
     private StackPanel _healthList = null!;
     private TextBlock _healthDriftStat = null!;
     private TextBlock _healthMissingStat = null!;
@@ -45,7 +43,7 @@ public partial class MainWindow
         checksBody.Children.Add(_healthScanNote);
 
         var actions = new WrapPanel();
-        actions.Children.Add(Spaced(Ui.BusyBtn("Re-scan", RescanHealthAsync, "chip",
+        actions.Children.Add(Spaced(Ui.BusyBtn("Re-scan", ForceHealthScanAsync, "chip",
             "Check deployed files, packages and path overlaps")));
         actions.Children.Add(Spaced(Ui.BusyBtn("Repair drifted", RepairDriftedAsync, "primary chip",
             "Re-extract deployed files that changed outside the app")));
@@ -87,25 +85,67 @@ public partial class MainWindow
 
         // A hidden page keeps its old numbers until it is opened again, so an operation on another
         // page never starts a full hash pass in the background.
-        if (_healthDirty && !_healthScanning && IsActiveTab(Pages.Home, Tabs.HomeHealth))
+        if (IsActiveTab(Pages.Home, Tabs.HomeHealth))
         {
-            _ = RescanHealthAsync();
+            KickHealthScan();
         }
 
         RenderHealth();
     }
 
+    /// <summary>Starts the shared drift/requirement scan once; both Home and Health read its result.</summary>
+    private void KickHealthScan()
+    {
+        if (_healthDirty && !_healthScanning)
+        {
+            _ = EnsureHealthScanAsync();
+        }
+    }
+
+    private Task? _healthScanTask;
+
+    /// <summary>
+    /// Returns the running scan, reuses a fresh result, or starts a new scan when the data is
+    /// dirty. Callers can await it without ever starting two hash passes at once.
+    /// </summary>
+    private Task EnsureHealthScanAsync()
+    {
+        if (_healthScanTask is { IsCompleted: false })
+        {
+            return _healthScanTask;
+        }
+
+        if (!_healthDirty)
+        {
+            return Task.CompletedTask;
+        }
+
+        _healthScanTask = RescanHealthAsync();
+        return _healthScanTask;
+    }
+
+    private async Task ForceHealthScanAsync()
+    {
+        _healthDirty = true;
+        await EnsureHealthScanAsync();
+    }
+
     private async Task RescanHealthAsync()
     {
-        if (_healthScanning || _healthList is null)
+        if (_healthScanning)
         {
             return;
         }
 
         _healthScanning = true;
-        _healthScanNote.Text = "Scanning…";
+        if (_healthScanNote is not null)
+        {
+            _healthScanNote.Text = "Scanning…";
+        }
+
         string target = Settings.TargetPath.Trim();
         var installed = _viewModel.Mods.Where(mod => mod.Installed).Select(mod => mod.Id).ToList();
+        bool completed = false;
 
         try
         {
@@ -157,20 +197,64 @@ public partial class MainWindow
             });
 
             _healthDirty = false;
-            _healthScanNote.Text = "Scanned at " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + ".";
+            completed = true;
+            if (_healthScanNote is not null)
+            {
+                _healthScanNote.Text = "Scanned at " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + ".";
+            }
         }
         catch (Exception exception)
         {
-            _healthScanNote.Text = "Scan failed: " + exception.Message;
+            if (_healthScanNote is not null)
+            {
+                _healthScanNote.Text = "Scan failed: " + exception.Message;
+            }
         }
         finally
         {
             _healthScanning = false;
             RenderHealth();
+            if (completed && _healthContainer is not null && IsActiveTab(Pages.Home, Tabs.HomeOverview))
+            {
+                Ui.RunGuarded(this, "Home refresh", RefreshOverview);
+            }
         }
     }
 
     private void RenderHealth()
+    {
+        if (_healthList is null)
+        {
+            return;
+        }
+
+        HealthSnapshot snapshot = BuildHealthSnapshot();
+        _healthDriftStat.Text = snapshot.DriftedFiles.ToString(CultureInfo.InvariantCulture);
+        _healthMissingStat.Text = snapshot.MissingArchives.ToString(CultureInfo.InvariantCulture);
+        _healthOverlapStat.Text = snapshot.Overlaps.ToString(CultureInfo.InvariantCulture);
+        _healthTrashStat.Text = snapshot.TrashCount.ToString(CultureInfo.InvariantCulture);
+
+        Ui.Clear(_healthList);
+        if (snapshot.IsClean)
+        {
+            var okRow = Ui.HStack(9);
+            okRow.Children.Add(Icons.Tinted(Icons.Check, 15, "GoodBrush"));
+            okRow.Children.Add(Ui.Text("No problems found.", null, true, 12.5));
+            _healthList.Children.Add(Ui.Inset(okRow, new Thickness(13)));
+            return;
+        }
+
+        foreach (HealthIssue issue in snapshot.Issues)
+        {
+            _healthList.Children.Add(BuildHealthIssueRow(issue));
+        }
+    }
+
+    /// <summary>
+    /// The single provider for health conditions. Drift and requirement counts come from the
+    /// cached scan, so this stays cheap enough to run on every Home refresh.
+    /// </summary>
+    private HealthSnapshot BuildHealthSnapshot()
     {
         var mods = _viewModel.Mods;
         int driftedMods = 0;
@@ -187,15 +271,19 @@ public partial class MainWindow
         int missingArchives = mods.Count(mod => !File.Exists(Path.Combine(_services.ModsDir, mod.Package)));
         int overlaps = _viewModel.Conflicts().Count;
         var trash = _viewModel.Trash();
+        long trashBytes = trash.Sum(entry => entry.Bytes);
+        int duplicates = mods
+            .Where(mod => mod.Sha256.Length > 0)
+            .GroupBy(mod => mod.Sha256, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Sum(group => group.Count() - 1);
+        int deployedDisabled = mods.Count(mod => mod.Installed && !mod.Enabled);
+        int enabledPending = mods.Count(mod => mod.Enabled && !mod.Installed);
 
-        _healthDriftStat.Text = driftedFiles.ToString(CultureInfo.InvariantCulture);
-        _healthMissingStat.Text = missingArchives.ToString(CultureInfo.InvariantCulture);
-        _healthOverlapStat.Text = overlaps.ToString(CultureInfo.InvariantCulture);
-        _healthTrashStat.Text = trash.Count.ToString(CultureInfo.InvariantCulture);
+        string target = Settings.TargetPath.Trim();
+        bool targetExists = target.Length > 0 && Directory.Exists(target);
 
-        Ui.Clear(_healthList);
         var issues = new List<HealthIssue>();
-
         if (_viewModel.HasCorruptJournal)
         {
             issues.Add(new HealthIssue(
@@ -207,67 +295,68 @@ public partial class MainWindow
                     _healthDirty = true;
                     RefreshAll();
                 },
-                true));
+                HealthSeverity.Error));
         }
         else if (_viewModel.RecoveryWarning is { } recovery)
         {
-            issues.Add(new HealthIssue("Interrupted operation: " + recovery, "History →", () => GoTab(Pages.Activity, Tabs.ActivityHistory), true));
+            issues.Add(new HealthIssue("Interrupted operation: " + recovery, "Open log →", OpenRecoveryLog,
+                HealthSeverity.Warning));
         }
 
-        string target = Settings.TargetPath.Trim();
+        if (mods.Count == 0)
+        {
+            issues.Add(new HealthIssue("No mods yet.", "Add mods →",
+                () => Ui.RunGuarded(this, "Add mods", ShowAddModsAsync), HealthSeverity.Info));
+        }
+
         if (target.Length == 0)
         {
-            issues.Add(new HealthIssue("No target folder is set.", "Set folder →", () => Go(Pages.Target), true));
+            issues.Add(new HealthIssue("No target folder is set.", "Set folder →", () => Go(Pages.Target),
+                HealthSeverity.Warning));
         }
-        else if (!Directory.Exists(target))
+        else if (!targetExists)
         {
-            issues.Add(new HealthIssue("The target folder is missing.", "Fix →", () => Go(Pages.Target), true));
+            issues.Add(new HealthIssue("The target folder is missing.", "Fix →", () => Go(Pages.Target),
+                HealthSeverity.Warning));
         }
 
         if (driftedFiles > 0)
         {
             issues.Add(new HealthIssue(
-                $"{driftedFiles} file(s) in {driftedMods} package(s) changed outside the app.",
+                $"{driftedFiles} file(s) in {driftedMods} mod(s) changed outside the app.",
                 "Repair",
-                () => _ = RepairDriftedAsync(),
-                true));
+                () => Ui.RunGuarded(this, "Repair drifted files", RepairDriftedAsync),
+                HealthSeverity.Warning));
         }
 
         if (missingArchives > 0)
         {
-            issues.Add(new HealthIssue($"{missingArchives} package archive(s) are missing.", "Library →", () => Go(Pages.Library), true));
+            issues.Add(new HealthIssue($"{missingArchives} mod archive(s) are missing.", "Library →",
+                () => Go(Pages.Library), HealthSeverity.Warning));
         }
 
-        int deployedDisabled = mods.Count(mod => mod.Installed && !mod.Enabled);
         if (deployedDisabled > 0)
         {
-            issues.Add(new HealthIssue(
-                $"{deployedDisabled} deployed package(s) are disabled.",
-                "Library →",
-                () => Go(Pages.Library),
-                false));
+            issues.Add(new HealthIssue($"{deployedDisabled} deployed mod(s) are disabled.", "Library →",
+                () => Go(Pages.Library), HealthSeverity.Info));
         }
 
-        int enabledPending = mods.Count(mod => mod.Enabled && !mod.Installed);
-        if (target.Length > 0 && Directory.Exists(target) && enabledPending > 0)
+        if (targetExists && enabledPending > 0)
         {
-            issues.Add(new HealthIssue(
-                $"{enabledPending} enabled package(s) are not deployed.",
-                "Deploy",
-                () => _ = LoadAllAsync(),
-                false));
+            issues.Add(new HealthIssue($"{enabledPending} enabled mod(s) are not deployed.", "Deploy",
+                () => Ui.RunGuarded(this, "Deploy enabled mods", LoadAllAsync), HealthSeverity.Info));
         }
 
         if (_healthRequirementWarnings > 0)
         {
             issues.Add(new HealthIssue(
-                $"{_healthRequirementWarnings} dependency warning(s) across enabled packages.",
+                $"{_healthRequirementWarnings} dependency warning(s) across enabled mods.",
                 "Library →",
                 () => Go(Pages.Library),
-                false));
+                HealthSeverity.Info));
         }
 
-        if (target.Length > 0 && Directory.Exists(target))
+        if (targetExists)
         {
             try
             {
@@ -283,7 +372,7 @@ public partial class MainWindow
                             + PackageFetcher.FormatBytes(drive.AvailableFreeSpace) + " free.",
                             "Target →",
                             () => Go(Pages.Target),
-                            true));
+                            HealthSeverity.Warning));
                     }
                 }
             }
@@ -295,59 +384,68 @@ public partial class MainWindow
 
         if (overlaps > 0)
         {
-            issues.Add(new HealthIssue($"{overlaps} path overlap(s) in the load order.", "Load order →", () => Go(Pages.LoadOrder), false));
+            issues.Add(new HealthIssue($"{overlaps} path overlap(s) in the load order.", "Load order →",
+                () => Go(Pages.LoadOrder), HealthSeverity.Info));
         }
 
-        int duplicates = mods
-            .Where(mod => mod.Sha256.Length > 0)
-            .GroupBy(mod => mod.Sha256, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1)
-            .Sum(group => group.Count() - 1);
         if (duplicates > 0)
         {
-            issues.Add(new HealthIssue($"{duplicates} duplicate package(s) in the library.", "Library →", () => Go(Pages.Library), false));
+            issues.Add(new HealthIssue($"{duplicates} duplicate mod(s) in the library.", "Library →",
+                () => Go(Pages.Library), HealthSeverity.Info));
         }
 
         if (trash.Count > 0)
         {
-            long bytes = trash.Sum(entry => entry.Bytes);
             issues.Add(new HealthIssue(
-                $"{trash.Count} item(s) in the recycle bin ({PackageFetcher.FormatBytes(bytes)}).",
+                $"{trash.Count} item(s) in the recycle bin ({PackageFetcher.FormatBytes(trashBytes)}).",
                 "Open bin →",
                 () => GoTab(Pages.Activity, Tabs.ActivityTrash),
-                false));
+                HealthSeverity.Info));
         }
 
-        if (issues.Count == 0)
+        return new HealthSnapshot(
+            driftedMods, driftedFiles, missingArchives, overlaps, trash.Count, trashBytes,
+            duplicates, deployedDisabled, enabledPending, _healthRequirementWarnings, issues);
+    }
+
+    private void OpenRecoveryLog()
+    {
+        string? log = AppLog.FilePath;
+        if (log is not null)
         {
-            var okRow = Ui.HStack(9);
-            okRow.Children.Add(Icons.Tinted(Icons.Check, 15, "GoodBrush"));
-            okRow.Children.Add(Ui.Text("No problems found.", null, true, 12.5));
-            _healthList.Children.Add(Ui.Inset(okRow, new Thickness(13)));
+            OpenFolderInExplorer(Path.GetDirectoryName(log)!);
             return;
         }
 
-        foreach (HealthIssue issue in issues)
+        GoTab(Pages.Activity, Tabs.ActivityHistory);
+    }
+
+    internal Control BuildHealthIssueRow(HealthIssue issue)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        string brush = issue.Severity switch
         {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-            var icon = Icons.Tinted(issue.IsWarning ? Icons.Warning : Icons.Import, 14,
-                issue.IsWarning ? "WarnBrush" : "AccentBrush");
-            icon.Margin = new Thickness(0, 2, 10, 0);
-            row.Children.Add(icon);
+            HealthSeverity.Error => "DangerBrush",
+            HealthSeverity.Warning => "WarnBrush",
+            _ => "AccentBrush",
+        };
+        string iconPath = issue.Severity == HealthSeverity.Info ? Icons.Import : Icons.Warning;
+        var icon = Icons.Tinted(iconPath, 14, brush);
+        icon.Margin = new Thickness(0, 2, 10, 0);
+        row.Children.Add(icon);
 
-            var message = Ui.Muted(issue.Text, true, 12.5);
-            message.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(message, 1);
-            row.Children.Add(message);
+        var message = Ui.Muted(issue.Text, true, 12.5);
+        message.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(message, 1);
+        row.Children.Add(message);
 
-            var action = Ui.Btn(issue.ActionLabel, issue.Action, "link");
-            action.Margin = new Thickness(10, 0, 0, 0);
-            action.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(action, 2);
-            row.Children.Add(action);
+        var action = Ui.Btn(issue.ActionLabel, issue.Action, "link");
+        action.Margin = new Thickness(10, 0, 0, 0);
+        action.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(action, 2);
+        row.Children.Add(action);
 
-            _healthList.Children.Add(Ui.Inset(row, new Thickness(13, 10)));
-        }
+        return Ui.Inset(row, new Thickness(13, 10));
     }
 
     private async Task RepairDriftedAsync()

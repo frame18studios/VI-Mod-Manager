@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -10,6 +11,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using ViModManager.Core;
 using ViModManager.Models;
 
@@ -19,6 +21,28 @@ public partial class MainWindow
 {
     private const string SortByOrder = "Load order";
     private string _sortOrder = SortByOrder;
+    private HashSet<string> _buildMismatchNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] DetailTabNames =
+    {
+        "Overview", "Configure", "Files", "Variants", "Dependencies", "Activity",
+    };
+
+    private TabStrip _detailTabs = null!;
+    private ContentControl _detailHost = null!;
+    private readonly Dictionary<int, Control> _detailCache = new();
+    private Dictionary<string, string> _detailValues = new(StringComparer.Ordinal);
+    private string? _detailConfigTarget;
+    private string? _detailModId;
+    private int _detailTab;
+    private bool _configDirty;
+    private Border? _configDirtyBadge;
+    private bool _showAllFiles;
+    private readonly HashSet<string> _bulkSelected = new(StringComparer.Ordinal);
+    private WrapPanel _bulkBar = null!;
+    private TextBlock _bulkCount = null!;
+    private readonly Dictionary<string, Button> _modRowButtons = new(StringComparer.Ordinal);
+    private List<string> _visibleModIds = new();
 
     private Control BuildLibraryPage()
     {
@@ -30,7 +54,7 @@ public partial class MainWindow
                 $"{listWidth.ToString(CultureInfo.InvariantCulture)},6,*"),
         };
 
-        var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
+        var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto") };
         var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         headerRow.Children.Add(Ui.H2("Mods"));
         _libraryCount = Ui.Kicker("0 mods");
@@ -91,6 +115,25 @@ public partial class MainWindow
         Grid.SetRow(filters, 2);
         leftGrid.Children.Add(filters);
 
+        _bulkBar = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), IsVisible = false };
+        _bulkCount = Ui.Kicker("0 selected");
+        _bulkCount.Margin = new Thickness(0, 0, 10, 0);
+        _bulkCount.VerticalAlignment = VerticalAlignment.Center;
+        _bulkBar.Children.Add(_bulkCount);
+        _bulkBar.Children.Add(Spaced(Ui.Btn("Enable", () => BulkSetEnabled(true), "ghost chip")));
+        _bulkBar.Children.Add(Spaced(Ui.Btn("Disable", () => BulkSetEnabled(false), "ghost chip")));
+        _bulkBar.Children.Add(Spaced(Ui.BusyBtn("Deploy", BulkDeployAsync, "soft chip",
+            "Deploy the selected enabled mods")));
+        _bulkBar.Children.Add(Spaced(Ui.BusyBtn("Remove", BulkRemoveAsync, "danger chip",
+            "Unload and move the selected mods to the recycle bin")));
+        _bulkBar.Children.Add(Spaced(Ui.Btn("Clear", () =>
+        {
+            _bulkSelected.Clear();
+            RefreshLibrary();
+        }, "link")));
+        Grid.SetRow(_bulkBar, 3);
+        leftGrid.Children.Add(_bulkBar);
+
         _modCards = Ui.VStack(8);
         var listScroll = new ScrollViewer
         {
@@ -98,7 +141,7 @@ public partial class MainWindow
             Margin = new Thickness(0, 12, 0, 10),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        Grid.SetRow(listScroll, 3);
+        Grid.SetRow(listScroll, 4);
         leftGrid.Children.Add(listScroll);
 
         var importRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
@@ -112,7 +155,7 @@ public partial class MainWindow
         Grid.SetColumn(addFolder, 1);
         importRow.Children.Add(addMods);
         importRow.Children.Add(addFolder);
-        Grid.SetRow(importRow, 4);
+        Grid.SetRow(importRow, 5);
         leftGrid.Children.Add(importRow);
 
         var left = Ui.Panel(leftGrid, "panel-soft", new Thickness(16));
@@ -164,6 +207,8 @@ public partial class MainWindow
     private void RefreshLibrary()
     {
         var all = _viewModel.Mods;
+        _bulkSelected.RemoveWhere(id => all.All(mod => mod.Id != id));
+        RefreshBuildMismatches();
         string query = _search.Text?.Trim().ToLowerInvariant() ?? "";
         var filtered = all.Where(mod =>
         {
@@ -191,12 +236,15 @@ public partial class MainWindow
             _ => filtered,
         };
 
-        if (filtered.All(mod => mod.Id != _selectedModId))
+        // Keep the open detail while a form has unsaved edits; changing selection would discard them.
+        if (!_configDirty && filtered.All(mod => mod.Id != _selectedModId))
         {
             _selectedModId = filtered.FirstOrDefault()?.Id;
         }
 
         Ui.Clear(_modCards);
+        _modRowButtons.Clear();
+        _visibleModIds = filtered.Select(mod => mod.Id).ToList();
         foreach (var mod in filtered)
         {
             _modCards.Children.Add(BuildModCard(mod, mod.Id == _selectedModId));
@@ -213,9 +261,195 @@ public partial class MainWindow
         }
 
         _libraryCount.Text = query.Length == 0 && _kindFilter == "All" && _statusFilterValue == "All"
-            ? $"{all.Count} package(s)"
+            ? $"{all.Count} mod(s)"
             : $"{filtered.Count} / {all.Count}";
-        RefreshDetail();
+        UpdateBulkBar();
+        if (!_configDirty)
+        {
+            RefreshDetail();
+        }
+    }
+
+    private void UpdateBulkBar()
+    {
+        if (_bulkBar is null)
+        {
+            return;
+        }
+
+        _bulkBar.IsVisible = _bulkSelected.Count > 0;
+        if (_bulkCount is not null)
+        {
+            _bulkCount.Text = $"{_bulkSelected.Count} selected";
+        }
+    }
+
+    private void BulkSetEnabled(bool enabled)
+    {
+        int changed = 0;
+        foreach (string id in _bulkSelected.ToList())
+        {
+            ModRecord? mod = _viewModel.Get(id);
+            if (mod is null || mod.Enabled == enabled)
+            {
+                continue;
+            }
+
+            _viewModel.Toggle(mod, enabled);
+            changed++;
+        }
+
+        Notify($"{changed} mod(s) {(enabled ? "enabled" : "disabled")}.", "good");
+        RefreshAll();
+    }
+
+    private async Task BulkDeployAsync()
+    {
+        string? targetDir = await TargetDirOrWarnAsync();
+        if (targetDir is null)
+        {
+            return;
+        }
+
+        var mods = _bulkSelected
+            .Select(id => _viewModel.Get(id))
+            .OfType<ModRecord>()
+            .Where(mod => mod.Enabled)
+            .ToList();
+        if (mods.Count == 0)
+        {
+            await Dialogs.Info(this, "Bulk deploy", "None of the selected mods are enabled.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Deploy selected",
+            $"Deploy {mods.Count} selected mod(s) into\n{targetDir}?", "Deploy");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var errors = new List<string>();
+        int deployed = 0;
+        BeginBusy($"Deploying {mods.Count} mod(s)…");
+        try
+        {
+            foreach (ModRecord mod in mods)
+            {
+                _busyText.Text = $"Deploying {mod.Name}…";
+                try
+                {
+                    await _viewModel.DeployAsync(mod, targetDir);
+                    deployed++;
+                }
+                catch (Exception exception)
+                {
+                    errors.Add($"{mod.Name}: {exception.Message}");
+                }
+            }
+        }
+        finally
+        {
+            EndBusy();
+        }
+
+        RefreshAll();
+        Notify($"{deployed} mod(s) deployed.", errors.Count == 0 ? "good" : "warn");
+        if (errors.Count > 0)
+        {
+            await Dialogs.Info(this, "Bulk deploy finished with problems",
+                string.Join("\n", errors.Take(8)));
+        }
+    }
+
+    private async Task BulkRemoveAsync()
+    {
+        var mods = _bulkSelected
+            .Select(id => _viewModel.Get(id))
+            .OfType<ModRecord>()
+            .ToList();
+        if (mods.Count == 0)
+        {
+            return;
+        }
+
+        bool needsTarget = mods.Any(mod => mod.Installed);
+        string? targetDir = needsTarget ? await TargetDirOrWarnAsync() : null;
+        if (needsTarget && targetDir is null)
+        {
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Remove selected mods",
+            $"Remove {mods.Count} mod(s) from the library?\n\n"
+            + "Deployed mods are unloaded first, and every package moves to the recycle bin.",
+            "Remove", true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var errors = new List<string>();
+        int removed = 0;
+        BeginBusy($"Removing {mods.Count} mod(s)…");
+        try
+        {
+            foreach (ModRecord mod in mods)
+            {
+                try
+                {
+                    if (mod.Installed && targetDir is not null)
+                    {
+                        await _viewModel.UnloadAsync(mod, targetDir);
+                    }
+
+                    _viewModel.Remove(mod);
+                    removed++;
+                }
+                catch (Exception exception)
+                {
+                    errors.Add($"{mod.Name}: {exception.Message}");
+                }
+            }
+        }
+        finally
+        {
+            EndBusy();
+        }
+
+        _bulkSelected.Clear();
+        RefreshAll();
+        Notify($"{removed} mod(s) moved to the recycle bin.", errors.Count == 0 ? "good" : "warn");
+        if (errors.Count > 0)
+        {
+            await Dialogs.Info(this, "Some mods were not removed",
+                string.Join("\n", errors.Take(8)));
+        }
+    }
+
+    private void RefreshBuildMismatches()
+    {
+        _buildMismatchNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            string gameFolder = GameFolder();
+            if (gameFolder.Length == 0)
+            {
+                return;
+            }
+
+            foreach (ModGameCompatibility item in _viewModel.GameCompatibility(gameFolder))
+            {
+                if (item.State == "mismatch")
+                {
+                    _buildMismatchNames.Add(item.ModName);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Build compatibility badges skipped: " + exception.Message);
+        }
     }
 
     private Border BuildModCard(ModRecord mod, bool selected)
@@ -245,41 +479,160 @@ public partial class MainWindow
         meta.Add(_viewModel.DeployableSummary(mod));
         body.Children.Add(Ui.Muted(string.Join(" · ", meta), true, 11.5));
 
-        if (mod.Installed || !mod.Enabled)
+        var badges = new WrapPanel();
+        if (mod.Installed)
         {
-            var badges = new WrapPanel();
-            if (mod.Installed)
-            {
-                badges.Children.Add(Ui.Badge("Deployed", "good"));
-            }
+            badges.Children.Add(Ui.Badge("Deployed", "good"));
+        }
 
-            if (!mod.Enabled)
-            {
-                badges.Children.Add(Ui.Badge("Disabled", "warn"));
-            }
+        if (!mod.Enabled)
+        {
+            badges.Children.Add(Ui.Badge("Disabled", "warn"));
+        }
 
+        if (mod.Requirements.Count > 0)
+        {
+            badges.Children.Add(Ui.Badge($"{mod.Requirements.Count} requirement(s)", "accent"));
+        }
+
+        if (mod.SourceUrl.Length > 0)
+        {
+            badges.Children.Add(Ui.Badge("Source link"));
+        }
+
+        if (_buildMismatchNames.Contains(mod.Name))
+        {
+            badges.Children.Add(Ui.Badge("Build mismatch", "danger"));
+        }
+
+        if (badges.Children.Count > 0)
+        {
             body.Children.Add(badges);
         }
 
-        var card = new Border
+        var select = new Button
         {
-            Child = body,
-            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = body,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            IsTabStop = true,
         };
+        select.Classes.Add("card-hit");
+        AutomationProperties.SetName(select,
+            $"{mod.Name}. {mod.Kind}. {(mod.Enabled ? "Enabled" : "Disabled")}. "
+            + (mod.Installed ? "Deployed" : "Not deployed") + ".");
+        AutomationProperties.SetHelpText(select,
+            "Enter opens the mod details. The switch beside it enables or disables the mod.");
+        select.Click += (_, _) => SelectMod(mod.Id);
+        select.KeyDown += (_, args) =>
+        {
+            int index = _visibleModIds.IndexOf(mod.Id);
+            int next = args.Key switch
+            {
+                Key.Up => index - 1,
+                Key.Down => index + 1,
+                Key.Home => 0,
+                Key.End => _visibleModIds.Count - 1,
+                _ => -2,
+            };
+            if (next == -2)
+            {
+                if (args.Key == Key.Space)
+                {
+                    args.Handled = true;
+                    SetModEnabled(mod, !mod.Enabled);
+                }
+
+                return;
+            }
+
+            if (next < 0 || next >= _visibleModIds.Count)
+            {
+                args.Handled = true;
+                return;
+            }
+
+            args.Handled = true;
+            string nextId = _visibleModIds[next];
+            SelectMod(nextId);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (string.Equals(_selectedModId, nextId, StringComparison.Ordinal)
+                    && _modRowButtons.TryGetValue(nextId, out Button? button))
+                {
+                    button.Focus();
+                }
+            }, DispatcherPriority.Input);
+        };
+
+        ToggleSwitch enable = Ui.Toggle(
+            $"Enable {mod.Name}",
+            mod.Enabled,
+            value => SetModEnabled(mod, value),
+            "Enabling deploys on the next deploy; disabling unloads this mod.",
+            "",
+            "");
+        enable.Margin = new Thickness(10, 0, 0, 0);
+        enable.VerticalAlignment = VerticalAlignment.Top;
+
+        var check = new CheckBox
+        {
+            IsChecked = _bulkSelected.Contains(mod.Id),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 9, 0),
+        };
+        AutomationProperties.SetName(check, $"Select {mod.Name} for bulk actions");
+        AutomationProperties.SetHelpText(check, "Space toggles selection. Bulk actions appear above the list.");
+        check.IsCheckedChanged += (_, _) =>
+        {
+            if (check.IsChecked == true)
+            {
+                _bulkSelected.Add(mod.Id);
+            }
+            else
+            {
+                _bulkSelected.Remove(mod.Id);
+            }
+
+            UpdateBulkBar();
+        };
+
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        row.Children.Add(check);
+        Grid.SetColumn(select, 1);
+        row.Children.Add(select);
+        Grid.SetColumn(enable, 2);
+        row.Children.Add(enable);
+
+        var card = new Border { Child = row, Padding = new Thickness(11, 9) };
         card.Classes.Add("card");
         if (selected)
         {
             card.Classes.Add("selected");
         }
 
-        card.PointerPressed += (_, args) =>
-        {
-            if (args.GetCurrentPoint(card).Properties.IsLeftButtonPressed)
-            {
-                SelectMod(mod.Id);
-            }
-        };
+        _modRowButtons[mod.Id] = select;
         return card;
+    }
+
+    private void SetModEnabled(ModRecord mod, bool enabled)
+    {
+        if (mod.Enabled == enabled)
+        {
+            return;
+        }
+
+        _viewModel.Toggle(mod, enabled);
+        RefreshAll();
+    }
+
+    private void MarkConfigDirty()
+    {
+        _configDirty = true;
+        if (_configDirtyBadge is not null)
+        {
+            _configDirtyBadge.IsVisible = true;
+        }
     }
 
     private static Border KindBadge(string kind) => Ui.Badge(kind, kind switch
@@ -297,19 +650,20 @@ public partial class MainWindow
         var mod = _viewModel.Get(_selectedModId);
         if (mod is null)
         {
+            _detailModId = null;
+            _configDirty = false;
             var empty = Ui.VStack(10);
-            empty.Children.Add(Ui.H2("No package selected"));
+            empty.Children.Add(Ui.H2("No mod selected"));
             var btns = Ui.HStack(10);
             btns.Children.Add(Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
-                "Import files, fetch a download link, or create a package.", Icons.Import));
+                "Import files, fetch a download link, or create a mod.", Icons.Import));
             btns.Children.Add(Ui.BusyBtn("Import folder", ImportFolderAsync, "ghost"));
             empty.Children.Add(btns);
             _detailPanel.Children.Add(Ui.Panel(empty, "panel-accent"));
             return;
         }
 
-        var manifest = _viewModel.ManifestFor(mod);
-        string? target = ModConfig.ConfigDestination(manifest);
+        _detailConfigTarget = ModConfig.ConfigDestination(_viewModel.ManifestFor(mod));
         Dictionary<string, string> values;
         try
         {
@@ -321,29 +675,220 @@ public partial class MainWindow
             values = new Dictionary<string, string>(mod.Config, StringComparer.Ordinal);
         }
 
+        _detailValues = values;
+        bool sameMod = string.Equals(_detailModId, mod.Id, StringComparison.Ordinal);
+        _detailModId = mod.Id;
+        _detailCache.Clear();
+        if (!sameMod)
+        {
+            _detailTab = 0;
+            _showAllFiles = false;
+            _fieldReaders.Clear();
+            _customRows.Clear();
+        }
+
+        _configDirty = false;
+        _configDirtyBadge = null;
+
         _detailPanel.Children.Add(BuildDetailHeader(mod, values.Count));
-        _detailPanel.Children.Add(BuildOverviewCard(mod, target));
+        _detailPanel.Children.Add(BuildDetailTabHost(mod));
+    }
+
+    private Control BuildDetailTabHost(ModRecord mod)
+    {
+        var root = Ui.VStack(10);
+        _detailTabs = Ui.Tabs(DetailTabNames, _detailTab, index =>
+        {
+            _detailTab = index;
+            ShowDetailTab();
+        }, "Mod detail");
+        _detailHost = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+        };
+        root.Children.Add(_detailTabs.Root);
+        root.Children.Add(_detailHost);
+        ShowDetailTab();
+        return root;
+    }
+
+    private void ShowDetailTab()
+    {
+        if (_detailHost is null || _detailModId is null)
+        {
+            return;
+        }
+
+        var mod = _viewModel.Get(_detailModId);
+        if (mod is null)
+        {
+            return;
+        }
+
+        _detailTabs.Select(_detailTab, notify: false);
+        if (!_detailCache.TryGetValue(_detailTab, out Control? content))
+        {
+            content = BuildDetailTabContent(_detailTab, mod);
+            _detailCache[_detailTab] = content;
+        }
+
+        _detailHost.Content = content;
+    }
+
+    private Control BuildDetailTabContent(int tab, ModRecord mod) => tab switch
+    {
+        1 => BuildVariablesCard(mod, _detailValues, _detailConfigTarget),
+        2 => BuildFilesCard(mod),
+        3 => BuildVariantsCard(mod),
+        4 => BuildDependenciesTab(mod),
+        5 => BuildModActivityTab(mod),
+        _ => BuildOverviewCard(mod, _detailConfigTarget),
+    };
+
+    private Control BuildDependenciesTab(ModRecord mod)
+    {
+        var root = Ui.VStack(14);
 
         var warnings = _viewModel.RequirementWarnings(mod);
         if (warnings.Count > 0)
         {
-            _detailPanel.Children.Add(BuildRequirementsCard(warnings));
+            root.Children.Add(BuildRequirementsCard(warnings));
         }
-
-        // A package with no declared schema and no saved values has nothing to configure, so the
-        // editor is hidden instead of offering a confusing "add entry" box for a raw file.
-        var schema = _viewModel.SchemaFor(mod);
-        if (schema.Count > 0 || values.Count > 0)
+        else
         {
-            _detailPanel.Children.Add(BuildVariablesCard(mod, values, target));
+            var (noneCard, noneBody) = SectionCard("Dependency & version notes");
+            noneBody.Children.Add(Ui.Muted("This mod declares no requirements.", true, 11.5));
+            root.Children.Add(noneCard);
         }
 
-        if (_viewModel.GroupsFor(mod).Count > 0 || _viewModel.FomodFor(mod) is not null)
+        var (planCard, planBody) = SectionCard("Deploy plan",
+            "Dependencies come first. Nothing is enabled automatically.");
+        try
         {
-            _detailPanel.Children.Add(BuildVariantsCard(mod));
+            DependencyPlan plan = _viewModel.DependencyPlanFor(mod);
+            if (plan.Ordered.Count == 0)
+            {
+                planBody.Children.Add(Ui.Muted("Nothing to order.", true, 11.5));
+            }
+            else
+            {
+                foreach (ModRecord item in plan.Ordered.Take(30))
+                {
+                    var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+                    row.Children.Add(Ui.Text(item.Name, null, true, 12));
+                    Border deployed = Ui.Badge(item.Installed ? "Deployed" : "Not deployed",
+                        item.Installed ? "good" : null);
+                    deployed.Margin = new Thickness(8, 0);
+                    Grid.SetColumn(deployed, 1);
+                    row.Children.Add(deployed);
+                    Border enabled = Ui.Badge(item.Enabled ? "Enabled" : "Disabled",
+                        item.Enabled ? "accent" : "warn");
+                    Grid.SetColumn(enabled, 2);
+                    row.Children.Add(enabled);
+                    planBody.Children.Add(row);
+                }
+
+                if (plan.Ordered.Count > 30)
+                {
+                    planBody.Children.Add(Ui.Muted($"+{plan.Ordered.Count - 30} more mod(s).", true, 11));
+                }
+            }
+
+            if (plan.ToDeploy.Count > 0)
+            {
+                planBody.Children.Add(Ui.Muted(
+                    $"{plan.ToDeploy.Count} enabled mod(s) in this chain are not deployed yet.",
+                    true, 11.5));
+            }
+
+            if (plan.Missing.Count > 0)
+            {
+                planBody.Children.Add(Ui.Banner("warn", "Missing requirements",
+                    string.Join(", ", plan.Missing.Take(8))));
+            }
+
+            if (plan.Disabled.Count > 0)
+            {
+                planBody.Children.Add(Ui.Banner("warn", "Disabled dependencies",
+                    string.Join(", ", plan.Disabled.Take(8))
+                    + " — enable them yourself; nothing is enabled automatically."));
+            }
+
+            if (plan.Cycles.Count > 0)
+            {
+                planBody.Children.Add(Ui.Banner("danger", "Dependency cycle",
+                    string.Join(", ", plan.Cycles.Take(8))));
+            }
+        }
+        catch (Exception exception)
+        {
+            planBody.Children.Add(Ui.Muted(exception.Message, true, 11.5));
         }
 
-        _detailPanel.Children.Add(BuildFilesCard(mod));
+        var actions = new WrapPanel();
+        actions.Children.Add(Spaced(Ui.Btn("Open load order", () => Go(Pages.LoadOrder), "soft chip")));
+        if (mod.SourceUrl.Length > 0)
+        {
+            actions.Children.Add(Spaced(Ui.BusyBtn("Check for update", () => CheckModUpdateAsync(mod), "ghost chip",
+                "Read the saved source page; no download.")));
+            actions.Children.Add(Spaced(Ui.BusyBtn("Update from source", () => UpdateModAsync(mod), "ghost chip",
+                "Download and replace after confirmation.")));
+        }
+
+        actions.Children.Add(Spaced(Ui.BusyBtn("Replace from file…", ReplaceSelectedAsync, "ghost chip",
+            "Update this mod, keeping its place and settings.")));
+        planBody.Children.Add(actions);
+        root.Children.Add(planCard);
+        return root;
+    }
+
+    private Control BuildModActivityTab(ModRecord mod)
+    {
+        var root = Ui.VStack(14);
+
+        var (factsCard, factsBody) = SectionCard("Deployment");
+        factsBody.Children.Add(Ui.PropertyGrid(new (string Label, string Value)[]
+        {
+            ("Status", mod.Installed ? "Deployed" : "Not deployed"),
+            ("Deployed at", mod.LoadedAt ?? "Never"),
+            ("Load order", $"#{(mod.Priority + 1).ToString(CultureInfo.InvariantCulture)}"),
+            ("Install id", string.IsNullOrWhiteSpace(mod.InstallId) ? "None" : mod.InstallId),
+            ("Deployed files", mod.InstalledFiles.Count.ToString(CultureInfo.InvariantCulture)),
+            ("Source link", mod.SourceUrl.Length > 0 ? mod.SourceUrl : "None"),
+        }));
+        root.Children.Add(factsCard);
+
+        var (card, body) = SectionCard("History for this mod");
+        var entries = _services.History.Current.Entries
+            .Where(entry => string.Equals(entry.Mod, mod.Name, StringComparison.OrdinalIgnoreCase))
+            .Take(40)
+            .ToList();
+        if (entries.Count == 0)
+        {
+            body.Children.Add(Ui.Muted("No history entries for this mod yet.", true, 11.5));
+        }
+        else
+        {
+            foreach (var entry in entries)
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+                row.Children.Add(Ui.Badge(entry.Action, "accent"));
+                var detail = Ui.Muted(entry.Detail, true, 11);
+                detail.Margin = new Thickness(9, 0, 9, 0);
+                detail.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(detail, 1);
+                row.Children.Add(detail);
+                var time = Ui.Mono(entry.Time);
+                time.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(time, 2);
+                row.Children.Add(time);
+                body.Children.Add(row);
+            }
+        }
+
+        root.Children.Add(card);
+        return root;
     }
 
     private Border BuildDetailHeader(ModRecord mod, int variableCount)
@@ -442,6 +987,9 @@ public partial class MainWindow
 
         _fieldReaders.Clear();
         _customRows.Clear();
+        _configDirty = false;
+        _configDirtyBadge = Ui.Badge("Unsaved changes", "warn");
+        _configDirtyBadge.IsVisible = false;
 
         var schema = _viewModel.SchemaFor(mod);
         if (schema.Count > 0)
@@ -478,8 +1026,15 @@ public partial class MainWindow
         var actions = Ui.HStack(10);
         actions.HorizontalAlignment = HorizontalAlignment.Right;
         actions.Margin = new Thickness(0, 6, 0, 0);
+        actions.Children.Add(_configDirtyBadge);
         actions.Children.Add(Ui.BusyBtn("Reset defaults", () => ResetVariablesAsync(mod), "ghost"));
-        actions.Children.Add(Ui.BusyBtn("Save values", () => SaveVariablesAsync(mod), "primary"));
+        actions.Children.Add(Ui.BusyBtn("Save values", async () => { await SaveVariablesAsync(mod); }, "primary"));
+        if (mod.Installed)
+        {
+            actions.Children.Add(Ui.BusyBtn("Save & redeploy", () => SaveAndRedeployAsync(mod), "soft",
+                "Save these values, then write them into the target folder."));
+        }
+
         body.Children.Add(actions);
 
         return card;
@@ -575,12 +1130,27 @@ public partial class MainWindow
                 body.Children.Add(Ui.Muted(step.Name.Length > 0 ? step.Name : "Step", true, 11.5));
                 foreach (var group in step.Groups.Take(10))
                 {
-                    var options = string.Join(" · ", group.Options.Select(option =>
+                    string options = string.Join(" · ", group.Options.Select(option =>
                         option.Files.Count > 0 ? $"{option.Name} ({option.Files.Count})" : option.Name)
                         .Take(8));
+                    if (group.Options.Count > 8)
+                    {
+                        options += $" · +{group.Options.Count - 8} more";
+                    }
+
                     body.Children.Add(Ui.Inset(
                         Ui.Mono($"{group.Name}: {options}", true), new Thickness(10, 4)));
                 }
+
+                if (step.Groups.Count > 10)
+                {
+                    body.Children.Add(Ui.Muted($"+{step.Groups.Count - 10} more group(s) in this step.", true, 10.5));
+                }
+            }
+
+            if (fomod.Steps.Count > 8)
+            {
+                body.Children.Add(Ui.Muted($"+{fomod.Steps.Count - 8} more step(s).", true, 11));
             }
 
             var notes = _viewModel.FomodNotesFor(mod);
@@ -617,14 +1187,26 @@ public partial class MainWindow
             return card;
         }
 
-        foreach (var file in files.Take(25))
+        foreach (var file in (_showAllFiles ? files : files.Take(25)))
         {
             body.Children.Add(Ui.Inset(Ui.Mono($"{file.Source}   →   {file.Destination}", true), new Thickness(12, 9)));
         }
 
         if (files.Count > 25)
         {
-            body.Children.Add(Ui.Muted($"… and {files.Count - 25} more file(s).", true));
+            if (_showAllFiles)
+            {
+                body.Children.Add(Ui.Muted("All files shown.", true, 11));
+            }
+            else
+            {
+                body.Children.Add(Ui.Btn($"Show all {files.Count} files", () =>
+                {
+                    _showAllFiles = true;
+                    _detailCache.Remove(2);
+                    ShowDetailTab();
+                }, "ghost chip"));
+            }
         }
 
         return card;
@@ -647,13 +1229,15 @@ public partial class MainWindow
                     HorizontalAlignment = HorizontalAlignment.Right,
                 };
                 _fieldReaders.Add((field, () => toggle.IsChecked == true ? "true" : "false"));
+                toggle.IsCheckedChanged += (_, _) => MarkConfigDirty();
                 input = toggle;
                 break;
             }
             case "choice":
             {
-                var combo = Ui.Drop(field.Options, value, _ => { });
+                var combo = Ui.Drop(field.Options, value, _ => { }, field.Label);
                 combo.MinHeight = 44;
+                combo.SelectionChanged += (_, _) => MarkConfigDirty();
                 _fieldReaders.Add((field, () => combo.SelectedItem as string ?? field.Options.FirstOrDefault() ?? ""));
                 input = combo;
                 break;
@@ -677,12 +1261,14 @@ public partial class MainWindow
                 _fieldReaders.Add((field, () => integral
                     ? Math.Round((double)(numeric.Value ?? 0m)).ToString(CultureInfo.InvariantCulture)
                     : ((double)(numeric.Value ?? 0m)).ToString("0.######", CultureInfo.InvariantCulture)));
+                numeric.ValueChanged += (_, _) => MarkConfigDirty();
                 input = numeric;
                 break;
             }
             default:
             {
                 var textBox = new TextBox { Text = value, MinHeight = 44 };
+                textBox.TextChanged += (_, _) => MarkConfigDirty();
                 _fieldReaders.Add((field, () => textBox.Text ?? ""));
                 input = textBox;
                 break;
@@ -705,6 +1291,9 @@ public partial class MainWindow
 
         details.VerticalAlignment = VerticalAlignment.Center;
         input.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(input, field.Label);
+        AutomationProperties.SetHelpText(input,
+            string.IsNullOrWhiteSpace(field.Description) ? field.Label : field.Description);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,3*") };
         row.Children.Add(details);
         input.Margin = new Thickness(14, 0, 0, 0);
@@ -738,6 +1327,11 @@ public partial class MainWindow
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,Auto") };
         var keyBox = new TextBox { Watermark = "key", Text = key };
         var valueBox = new TextBox { Watermark = "value", Text = value, Margin = new Thickness(8, 0, 8, 0) };
+        AutomationProperties.SetName(keyBox, "Custom entry key");
+        AutomationProperties.SetHelpText(keyBox, "Leave empty to drop the entry; a value without a key is reported before saving.");
+        AutomationProperties.SetName(valueBox, "Custom entry value");
+        keyBox.TextChanged += (_, _) => MarkConfigDirty();
+        valueBox.TextChanged += (_, _) => MarkConfigDirty();
         var row = new Border { Child = grid, Padding = new Thickness(10) };
         row.Classes.Add("tight");
         var remove = Ui.IconBtn("×", () =>

@@ -161,7 +161,7 @@ public partial class MainWindow
             _conflictPanel.Children.Add(choices);
         }
 
-                if (nodes.Count > 25)
+        if (nodes.Count > 25)
         {
             _conflictPanel.Children.Add(Ui.Muted($"+{nodes.Count - 25} more overlaps.", true, 11));
         }
@@ -181,6 +181,11 @@ public partial class MainWindow
                 () => _ = ShowPatchExplanationAsync(patchNode), "ghost chip",
                 "Show which keys clash"));
             _conflictPanel.Children.Add(row);
+        }
+
+        if (patchNodes.Count > 15)
+        {
+            _conflictPanel.Children.Add(Ui.Muted($"+{patchNodes.Count - 15} more patched file(s).", true, 11));
         }
     }
 

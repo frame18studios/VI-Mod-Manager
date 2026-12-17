@@ -184,6 +184,7 @@ public sealed class WorkspaceSettingsTests
             LibrarySearch = null!,
             GamePath = "  C:\\Game  ",
             AppliedProfile = "  Default ",
+            SaveFolder = "  C:\\Saves  ",
         };
 
         settings.Normalize();
@@ -200,6 +201,7 @@ public sealed class WorkspaceSettingsTests
         Assert.Equal("", settings.LibrarySearch);
         Assert.Equal(@"C:\Game", settings.GamePath);
         Assert.Equal("Default", settings.AppliedProfile);
+        Assert.Equal(@"C:\Saves", settings.SaveFolder);
     }
 
     [Fact]
@@ -251,6 +253,7 @@ public sealed class WorkspaceSettingsTests
             LibraryKindFilter = "Script",
             LibraryStatusFilter = "Enabled",
             LibrarySort = "Size",
+            SaveFolder = @"C:\Saves",
         };
 
         settings.ResetAll();
@@ -270,6 +273,7 @@ public sealed class WorkspaceSettingsTests
         Assert.Equal("All", settings.LibraryKindFilter);
         Assert.Equal("All", settings.LibraryStatusFilter);
         Assert.Equal("Load order", settings.LibrarySort);
+        Assert.Equal("", settings.SaveFolder);
     }
 }
 

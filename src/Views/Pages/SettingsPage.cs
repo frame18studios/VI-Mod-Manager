@@ -31,8 +31,8 @@ public partial class MainWindow
     {
         ("Appearance", window => window.BuildAppearanceTab()),
         ("Behaviour", window => window.BuildBehaviourTab()),
-        ("Imports & downloads", window => window.BuildDownloadsTab()),
-        ("Storage & advanced", window => window.BuildStorageTab()),
+        ("Downloads & updates", window => window.BuildDownloadsTab()),
+        ("Storage", window => window.BuildStorageTab()),
         ("About", window => window.BuildAboutTab()),
     };
 

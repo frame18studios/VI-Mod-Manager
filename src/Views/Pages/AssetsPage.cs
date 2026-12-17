@@ -42,7 +42,7 @@ public partial class MainWindow
         var pickBody = Ui.VStack(10);
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var packageBlock = Ui.VStack(4);
-        packageBlock.Children.Add(Ui.Overline("PACKAGE"));
+        packageBlock.Children.Add(Ui.Overline("MOD"));
         _assetPackageBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         _assetPackageBox.SelectionChanged += (_, _) =>
         {
@@ -295,7 +295,9 @@ public partial class MainWindow
 
         if (matches.Count > AssetRowShowFooterThreshold)
         {
-            _assetListPanel.Children.Add(Ui.Muted($"Showing {matches.Count} of {_assetEntries.Count}", false, 10.5));
+            _assetListPanel.Children.Add(Ui.Muted(
+                $"All {matches.Count:N0} matching file(s) are listed (of {_assetEntries.Count:N0} in this mod).",
+                false, 10.5));
         }
     }
 
@@ -311,7 +313,7 @@ public partial class MainWindow
         if (_assetMod is null)
         {
             _assetDetailPanel.Children.Add(Ui.Muted(
-                _assetMods.Count == 0 ? "No packages yet. Add a mod first." : "Pick a package.", true, 12));
+                _assetMods.Count == 0 ? "No mods yet. Add one first." : "Pick a mod.", true, 12));
             return;
         }
 
@@ -340,7 +342,7 @@ public partial class MainWindow
             "Choose a replacement file and build an override mod for this path."));
         if (ModClassifier.CanExtractEntry(entry.Destination))
         {
-            actions.Children.Add(Ui.BusyBtn("Save out of package…", () => ExtractAssetAsync(entry), "ghost",
+            actions.Children.Add(Ui.BusyBtn("Save file out…", () => ExtractAssetAsync(entry), "ghost",
                 "Save this file out of the VI Mod Manager package. Does not open or parse archives."));
         }
         actions.Children.Add(Ui.Btn("Copy path", () =>
@@ -402,8 +404,10 @@ public partial class MainWindow
             ModBuildResult result = await Task.Run(() => ModBuilder.Build(request, temporary));
             var (record, _) = await Task.Run(() => _viewModel.ImportAsync(result.PackagePath));
 
-            RefreshAll();
+            // Select the new override before the refresh so the Library never briefly shows the
+            // previous mod as selected.
             _selectedModId = record.Id;
+            RefreshAll();
             GoTab(Pages.Library, Tabs.LibraryMods);
         }
         catch (Exception exception)
