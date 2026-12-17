@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -15,7 +16,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using ViModManager.Core;
 using ViModManager.Models;
 using ViModManager.ViewModels;
@@ -26,25 +26,27 @@ public partial class MainWindow : Window
 {
     private const string WorkspaceGroup = "WORKSPACE";
     private const string SetupGroup = "SETUP";
-    private const string SafetyGroup = "SAFETY";
+    private const string HistoryGroup = "HISTORY";
     private const string SystemGroup = "SYSTEM";
 
     private static readonly (string Title, string Subtitle, string Icon, string Group)[] Sections =
     {
-        ("Overview", "Status", Icons.Overview, WorkspaceGroup),
-        ("Library", "Packages", Icons.Library, WorkspaceGroup),
-        ("Load order", "Priority", Icons.Order, WorkspaceGroup),
-        ("Profiles", "Setups", Icons.Profiles, SetupGroup),
-        ("Target folder", "Deploy folder", Icons.Target, SetupGroup),
-        ("History", "Activity log", Icons.History, SafetyGroup),
-        ("Settings", "Preferences", Icons.Settings, SystemGroup),
-        ("Assets", "Package files", Icons.Assets, WorkspaceGroup),
-        ("Health", "Checks & repair", Icons.Health, SafetyGroup),
-        ("Recycle bin", "Recover deleted", Icons.Trash, SafetyGroup),
+        ("Home", "What your game looks like right now", Icons.Overview, WorkspaceGroup),
+        ("Library", "Mods, files and updates", Icons.Library, WorkspaceGroup),
+        ("Load order", "Deployment priority and overlaps", Icons.Order, WorkspaceGroup),
+        ("Profiles", "Saved setups and offline collections", Icons.Profiles, SetupGroup),
+        ("Game", "Integration, saves and sessions", Icons.Deploy, SetupGroup),
+        ("Target", "Folder, snapshots, scripts and containers", Icons.FolderOpen, SetupGroup),
+        ("Activity", "History and recycle bin", Icons.History, HistoryGroup),
+        ("Settings", "Appearance, behaviour, storage and about", Icons.Settings, SystemGroup),
     };
 
     /// <summary>Display order of the sidebar; page indices stay stable so links never drift.</summary>
-    private static readonly int[] NavOrder = { 0, 1, 7, 2, 3, 4, 8, 9, 5, 6 };
+    private static readonly int[] NavOrder =
+    {
+        Pages.Home, Pages.Library, Pages.LoadOrder, Pages.Profiles,
+        Pages.Game, Pages.Target, Pages.Activity, Pages.Settings,
+    };
 
     private static readonly string[] StartPageChoices =
         Sections.Select(section => section.Title).ToArray();
@@ -59,26 +61,36 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, (Button Button, Border Swatch)> _colorRows = new();
     private readonly Dictionary<string, Border> _presetCards = new();
     private readonly Dictionary<string, Button> _cornerButtons = new();
-    private readonly Dictionary<Control, double> _baseFontSizes = new();
-    private readonly Dictionary<Control, double> _baseLineHeights = new();
     private readonly Queue<string> _protocolLinks = new();
     private FileSystemWatcher? _protocolWatcher;
     private bool _protocolImportRunning;
     private bool _windowReady;
+    private readonly Dictionary<int, TabPage> _tabPages = new();
 
     private ContentControl _pageHost = null!;
     private TextBlock _pageTitle = null!;
-    private TextBlock _targetChip = null!;
-    private Border _targetChipBorder = null!;
+    private TextBlock _subtitleText = null!;
+    private Border _statusPill = null!;
+    private TextBlock _statusDetail = null!;
+    private Button _undoPill = null!;
     private TextBlock _targetFolders = null!;
     private TextBlock _sideTargetPath = null!;
+    private TextBlock _sideDeployment = null!;
     private TextBlock _sideProfile = null!;
     private Border _statusDot = null!;
+    private Button _statusCard = null!;
     private Border _busyPill = null!;
     private TextBlock _busyText = null!;
     private ProgressBar _busyBar = null!;
     private int _busyCount;
 
+    private int _shellDriftMods;
+    private int _shellDriftFiles;
+    private int _shellMissingDeps;
+    private string _shellDriftPath = "";
+    private bool _shellDriftScanning;
+
+    // ---- page-owned state (declared here so every partial page can share it) ----
     private StackPanel _modCards = null!;
     private StackPanel _detailPanel = null!;
     private StackPanel _customRowsPanel = null!;
@@ -88,19 +100,16 @@ public partial class MainWindow : Window
     private TextBlock _libraryCount = null!;
     private string _kindFilter = "All";
     private string _statusFilterValue = "All";
-
     private StackPanel _orderPanel = null!;
     private StackPanel _conflictPanel = null!;
     private StackPanel _profilesPanel = null!;
     private TextBox _profileName = null!;
-
     private StackPanel _activityPanel = null!;
     private StackPanel _healthContainer = null!;
     private TextBlock _statLibrary = null!;
     private TextBlock _statEnabled = null!;
     private TextBlock _statLoaded = null!;
     private TextBlock _statVariables = null!;
-
     private TextBox _historyBox = null!;
     private TextBox _historySearch = null!;
     private TextBox _targetPath = null!;
@@ -114,26 +123,36 @@ public partial class MainWindow : Window
     private Border _colorPreview = null!;
     private ColorWheelControl _colorWheel = null!;
     private Slider _colorBrightness = null!;
-
     private string? _selectedModId;
     private string _selectedColorKey = "accent";
     private bool _suppressFontEvent;
     private bool _suppressColorEvent;
     private int _pageIndex;
 
+    private sealed class TabPage
+    {
+        public required TabStrip Strip { get; init; }
+        public required ContentControl Host { get; init; }
+        public required (string Label, Func<Control> Build, Action Refresh)[] Tabs { get; init; }
+        public Dictionary<int, Control> Cache { get; } = new();
+        public int Active { get; set; }
+    }
+
     public MainWindow(AppServices services)
     {
         _services = services;
         _viewModel = services.ViewModel;
         InitializeComponent();
+        RestoreWindowState();
         BuildUi();
         SetupProtocolLinks();
         SetupDragDrop();
         SetupShortcuts();
         ApplyDensity();
-        RefreshSidebarProfile();
-        Opened += (_, _) => ApplyFontScale();
+        RefreshShellState();
         _pageIndex = ResolveStartPage();
+        Opened += OnWindowOpened;
+        Closing += (_, _) => SaveWindowState();
         Go(_pageIndex);
     }
 
@@ -144,7 +163,22 @@ public partial class MainWindow : Window
     {
         if (Settings.RememberLastPage)
         {
-            return Math.Clamp(Settings.LastPage, 0, Sections.Length - 1);
+            int last = Settings.LastPage;
+            // Older builds had ten destinations. Map their index onto the new eight so an
+            // upgrade never opens an unrelated page.
+            if (last < 0 || last >= Pages.Count)
+            {
+                last = last switch
+                {
+                    4 => Pages.Target,
+                    5 or 9 => Pages.Activity,
+                    6 => Pages.Settings,
+                    7 => Pages.Library,
+                    _ => Pages.Home,
+                };
+            }
+
+            return Math.Clamp(last, 0, Pages.Count - 1);
         }
 
         return PageIndexFor(Settings.StartPage);
@@ -160,7 +194,15 @@ public partial class MainWindow : Window
             }
         }
 
-        return 0;
+        // Legacy start-page names from earlier releases map onto the new destinations.
+        return name.Trim().ToLowerInvariant() switch
+        {
+            "overview" or "health" => Pages.Home,
+            "assets" or "packages" => Pages.Library,
+            "history" or "recycle bin" => Pages.Activity,
+            "target folder" => Pages.Target,
+            _ => Pages.Home,
+        };
     }
 
     // ------------------------------------------------------------------ shell
@@ -192,16 +234,16 @@ public partial class MainWindow : Window
         Grid.SetColumn(content, 1);
         RootGrid.Children.Add(content);
 
-        _pageBuilders[0] = BuildOverviewPage;
-        _pageBuilders[1] = BuildLibraryPage;
-        _pageBuilders[2] = BuildOrderPage;
-        _pageBuilders[3] = BuildProfilesPage;
-        _pageBuilders[4] = BuildTargetPage;
-        _pageBuilders[5] = BuildHistoryPage;
-        _pageBuilders[6] = BuildSettingsPage;
-        _pageBuilders[7] = BuildAssetsPage;
-        _pageBuilders[8] = BuildHealthPage;
-        _pageBuilders[9] = BuildTrashPage;
+        BuildToastHost();
+
+        _pageBuilders[Pages.Home] = BuildHomePage;
+        _pageBuilders[Pages.Library] = BuildLibraryHost;
+        _pageBuilders[Pages.LoadOrder] = BuildOrderPage;
+        _pageBuilders[Pages.Profiles] = BuildProfilesHost;
+        _pageBuilders[Pages.Game] = BuildGamePage;
+        _pageBuilders[Pages.Target] = BuildTargetHost;
+        _pageBuilders[Pages.Activity] = BuildActivityHost;
+        _pageBuilders[Pages.Settings] = BuildSettingsPage;
     }
 
     private Border BuildSidebar()
@@ -234,8 +276,8 @@ public partial class MainWindow : Window
         top.Children.Add(brandCard);
         top.Children.Add(Ui.Rule(10, 2));
 
-        // Ten sections must stay reachable on a short window, so the link list scrolls while the
-        // brand and the target card stay fixed.
+        // All eight destinations stay reachable on a short window: the link list scrolls while
+        // the brand and the state card stay fixed.
         var nav = Ui.VStack(1);
         string? currentGroup = null;
         bool firstSection = true;
@@ -267,6 +309,7 @@ public partial class MainWindow : Window
             };
             itemRow.Children.Add(titleLabel);
 
+            int position = Array.IndexOf(NavOrder, sectionIndex) + 1;
             var button = new ToggleButton
             {
                 Content = itemRow,
@@ -274,18 +317,19 @@ public partial class MainWindow : Window
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 1),
+                IsTabStop = true,
             };
             button.Classes.Add("nav");
-            ToolTip.SetTip(button, Sections[sectionIndex].Subtitle);
+            ToolTip.SetTip(button, $"{Sections[sectionIndex].Subtitle} (Ctrl+{position})");
             AutomationProperties.SetName(button, Sections[sectionIndex].Title);
             AutomationProperties.SetHelpText(button,
-                $"{Sections[sectionIndex].Subtitle} (Ctrl+{NavOrder.ToList().IndexOf(sectionIndex) + 1})");
+                $"{Sections[sectionIndex].Subtitle} (Ctrl+{position})");
             button.Click += (_, _) => Go(target);
             nav.Children.Add(button);
             _navButtons[sectionIndex] = button;
         }
 
-        var statusBody = Ui.VStack(7);
+        var statusBody = Ui.VStack(6);
         statusBody.Children.Add(Ui.Overline("TARGET"));
         var dotRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         _statusDot = new Border
@@ -294,8 +338,8 @@ public partial class MainWindow : Window
             Height = 8,
             CornerRadius = new CornerRadius(4),
             Background = Ui.Brush("MutedBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 5, 8, 0),
         };
         dotRow.Children.Add(_statusDot);
         _sideTargetPath = Ui.Mono("Not set", true);
@@ -303,13 +347,23 @@ public partial class MainWindow : Window
         Grid.SetColumn(_sideTargetPath, 1);
         dotRow.Children.Add(_sideTargetPath);
         statusBody.Children.Add(dotRow);
-        _sideProfile = Ui.Muted("No profile applied", true, 11);
+
+        _sideDeployment = Ui.Text("Vanilla", null, false, 12, FontWeight.SemiBold);
+        statusBody.Children.Add(_sideDeployment);
+        _sideProfile = Ui.Muted("Custom selection", true, 11);
         statusBody.Children.Add(_sideProfile);
 
-        var statusCard = Ui.Inset(statusBody, new Thickness(14));
-        statusCard.Cursor = new Cursor(StandardCursorType.Hand);
-        ToolTip.SetTip(statusCard, "Open the target folder page");
-        statusCard.PointerPressed += (_, _) => Go(4);
+        _statusCard = new Button
+        {
+            Content = statusBody,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            IsTabStop = true,
+        };
+        _statusCard.Classes.Add("status-card");
+        ToolTip.SetTip(_statusCard, "Open Home for the current state");
+        AutomationProperties.SetHelpText(_statusCard, "Open Home for the current state");
+        _statusCard.Click += (_, _) => Go(Pages.Home);
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
         grid.Children.Add(top);
@@ -325,7 +379,7 @@ public partial class MainWindow : Window
         grid.Children.Add(navScroll);
 
         var bottom = Ui.VStack(10);
-        bottom.Children.Add(statusCard);
+        bottom.Children.Add(_statusCard);
         Grid.SetRow(bottom, 2);
         grid.Children.Add(bottom);
 
@@ -334,74 +388,68 @@ public partial class MainWindow : Window
 
     private Control BuildHeader()
     {
-        var titles = Ui.VStack(0);
+        var titles = Ui.VStack(2);
         _pageTitle = Ui.Text(Sections[0].Title, "h1", true);
-        _pageTitle.VerticalAlignment = VerticalAlignment.Center;
+        _subtitleText = Ui.Muted(Sections[0].Subtitle, true, 12);
         titles.Children.Add(_pageTitle);
+        titles.Children.Add(_subtitleText);
 
         // Command bar entry point.
         var searchHint = Ui.HStack(8);
         searchHint.VerticalAlignment = VerticalAlignment.Center;
         searchHint.Children.Add(Icons.Vector(Icons.Search, 14, Ui.Brush("MutedBrush")));
         searchHint.Children.Add(Ui.Muted("Jump to…", false, 12));
-        var keyCap = new Border
-        {
-            Child = Ui.Mono("Ctrl K"),
-            Padding = new Thickness(6, 2),
-            CornerRadius = new CornerRadius(6),
-            Background = Ui.Brush("InsetBrush"),
-            BorderBrush = Ui.Brush("LineStrongBrush"),
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(10, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        searchHint.Children.Add(keyCap);
+        searchHint.Children.Add(Ui.KeyCap("Ctrl K"));
 
         var searchButton = new Button
         {
             Content = searchHint,
             HorizontalContentAlignment = HorizontalAlignment.Left,
-            MinWidth = 168,
+            MinWidth = 150,
+            IsTabStop = true,
         };
         searchButton.Classes.Add("ghost");
-        ToolTip.SetTip(searchButton, "Search pages and packages (Ctrl+K)");
-        searchButton.Click += (_, _) => _ = ShowCommandPaletteAsync();
+        ToolTip.SetTip(searchButton, "Search pages and mods (Ctrl+K)");
+        AutomationProperties.SetName(searchButton, "Open command palette");
+        AutomationProperties.SetHelpText(searchButton, "Search pages and mods. Shortcut Ctrl+K.");
+        searchButton.Click += (_, _) => Ui.RunGuarded(searchButton, "Command palette", ShowCommandPaletteAsync);
 
-        _targetChip = new TextBlock
-        {
-            Text = "NO TARGET",
-            Foreground = Ui.Brush("MutedBrush"),
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
-            FontSize = 10.5,
-            LineHeight = 15,
-            FontWeight = FontWeight.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        _targetChipBorder = new Border
-        {
-            Child = _targetChip,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 7),
-            BorderThickness = new Thickness(1),
-            Background = Ui.Brush("PanelBrush"),
-            BorderBrush = Ui.Brush("LineStrongBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-        ToolTip.SetTip(_targetChipBorder, "Open the target folder page");
-        _targetChipBorder.PointerPressed += (_, _) => Go(4);
+        _undoPill = new Button { IsVisible = false, IsTabStop = true };
+        _undoPill.Classes.Add("soft");
+        _undoPill.Classes.Add("chip");
+        _undoPill.Click += (_, _) => Ui.RunGuarded(_undoPill, "Undo last action", UndoLastAsync);
 
-        Button deploy = Ui.BusyBtn("Deploy all", LoadAllAsync, "soft", "Deploy every enabled package in load order (Ctrl+D).");
+        Button deploy = Ui.BusyBtn("Deploy enabled", LoadAllAsync, "soft",
+            "Deploy every enabled mod in load order (Ctrl+D).", Icons.Deploy);
         Button add = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
-            "Import a package, fetch a direct download link, or build a mod from your own files.", Icons.Import);
+            "Import a package, fetch a download link, or build a mod from your own files.", Icons.Import);
+
+        var actions = Ui.HStack(8);
+        actions.VerticalAlignment = VerticalAlignment.Center;
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        actions.Children.Add(searchButton);
+        actions.Children.Add(_undoPill);
+        actions.Children.Add(deploy);
+        actions.Children.Add(add);
+
+        _statusPill = Ui.StatusPill("VANILLA", "neutral");
+        _statusDetail = Ui.Muted("", true, 11);
+        _statusDetail.VerticalAlignment = VerticalAlignment.Center;
+        _statusDetail.TextTrimming = TextTrimming.CharacterEllipsis;
+        _statusDetail.MaxWidth = 520;
+        var statusStrip = Ui.HStack(10);
+        statusStrip.VerticalAlignment = VerticalAlignment.Center;
+        statusStrip.Children.Add(_statusPill);
+        statusStrip.Children.Add(_statusDetail);
 
         var busyBody = Ui.HStack(8);
         busyBody.VerticalAlignment = VerticalAlignment.Center;
         _busyBar = new ProgressBar
         {
             IsIndeterminate = true,
-            Width = 48,
+            Width = 64,
             Height = 4,
+            MinHeight = 4,
             VerticalAlignment = VerticalAlignment.Center,
         };
         busyBody.Children.Add(_busyBar);
@@ -417,32 +465,147 @@ public partial class MainWindow : Window
             Background = Ui.Brush("AccentSoftBrush"),
             BorderBrush = Ui.Brush("AccentLineBrush"),
             VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
             IsVisible = false,
         };
-
-        var actions = Ui.HStack(9);
-        actions.VerticalAlignment = VerticalAlignment.Center;
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        actions.Children.Add(_busyPill);
-        actions.Children.Add(searchButton);
-        actions.Children.Add(_targetChipBorder);
-        actions.Children.Add(deploy);
-        actions.Children.Add(add);
+        AutomationProperties.SetLiveSetting(_busyPill, AutomationLiveSetting.Polite);
 
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto"),
         };
         grid.Children.Add(titles);
         Grid.SetColumn(actions, 1);
         grid.Children.Add(actions);
 
-        var rule = Ui.Rule(14, 12);
-        Grid.SetRow(rule, 1);
+        Grid.SetRow(statusStrip, 1);
+        grid.Children.Add(statusStrip);
+        Grid.SetRow(_busyPill, 1);
+        Grid.SetColumn(_busyPill, 1);
+        grid.Children.Add(_busyPill);
+
+        var rule = Ui.Rule(12, 12);
+        Grid.SetRow(rule, 2);
         Grid.SetColumnSpan(rule, 2);
         grid.Children.Add(rule);
         return grid;
+    }
+
+    // -------------------------------------------------------------- tab pages
+    private Control BuildTabbed(
+        int pageIndex,
+        int selected,
+        params (string Label, Func<Control> Build, Action Refresh)[] tabs)
+    {
+        int start = Math.Clamp(selected, 0, tabs.Length - 1);
+        TabPage? tabPage = null;
+        var strip = new TabStrip(
+            tabs.Select(tab => tab.Label).ToList(),
+            start,
+            index =>
+            {
+                if (tabPage is not null)
+                {
+                    SelectTab(tabPage, index);
+                    PersistTab(pageIndex, index);
+                }
+            },
+            $"{Sections[pageIndex].Title} tabs");
+        var host = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Top,
+        };
+        tabPage = new TabPage
+        {
+            Strip = strip,
+            Host = host,
+            Tabs = tabs,
+            Active = start,
+        };
+        tabPage.Cache[start] = tabs[start].Build();
+        host.Content = tabPage.Cache[start];
+        _tabPages[pageIndex] = tabPage;
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        strip.Root.Margin = new Thickness(0, 0, 0, 2);
+        root.Children.Add(strip.Root);
+        Grid.SetRow(host, 1);
+        root.Children.Add(host);
+        return root;
+    }
+
+    private static void SelectTab(TabPage tabPage, int index)
+    {
+        int selected = Math.Clamp(index, 0, tabPage.Tabs.Length - 1);
+        tabPage.Active = selected;
+        if (!tabPage.Cache.TryGetValue(selected, out Control? content))
+        {
+            content = tabPage.Tabs[selected].Build();
+            tabPage.Cache[selected] = content;
+        }
+
+        tabPage.Host.Content = content;
+        tabPage.Strip.Select(selected, notify: false);
+        tabPage.Tabs[selected].Refresh();
+    }
+
+    private void PersistTab(int pageIndex, int index)
+    {
+        if (pageIndex == Pages.Library)
+        {
+            Settings.LibraryTab = index == Tabs.LibraryFiles ? "Files" : "Library";
+            _services.Settings.Save();
+        }
+    }
+
+    private int LibraryStartTab() =>
+        string.Equals(Settings.LibraryTab, "Files", StringComparison.OrdinalIgnoreCase)
+            ? Tabs.LibraryFiles
+            : Tabs.LibraryMods;
+
+    private Control BuildHomePage() => BuildTabbed(
+        Pages.Home,
+        0,
+        ("Overview", BuildOverviewPage, RefreshOverview),
+        ("Health", BuildHealthPage, RefreshHealth));
+
+    private Control BuildLibraryHost() => BuildTabbed(
+        Pages.Library,
+        LibraryStartTab(),
+        ("Library", BuildLibraryPage, RefreshLibrary),
+        ("Files", BuildAssetsPage, RefreshAssets));
+
+    private Control BuildProfilesHost() => BuildTabbed(
+        Pages.Profiles,
+        0,
+        ("Profiles", BuildProfilesPage, RefreshProfiles),
+        ("Collections", BuildCollectionsTab, RefreshCollections));
+
+    private Control BuildTargetHost() => BuildTabbed(
+        Pages.Target,
+        0,
+        ("Folder", BuildTargetFolderTab, RefreshTargetFolder),
+        ("Snapshots & backups", BuildTargetSnapshotsTab, RefreshTargetSnapshots),
+        ("Scripts", BuildTargetScriptsTab, RefreshTargetScripts),
+        ("Containers", BuildTargetContainersTab, RefreshTargetContainers));
+
+    private Control BuildActivityHost() => BuildTabbed(
+        Pages.Activity,
+        0,
+        ("History", BuildHistoryPage, RefreshHistory),
+        ("Recycle bin", BuildTrashPage, RefreshTrashPage));
+
+    private bool IsActiveTab(int pageIndex, int tabIndex) =>
+        _tabPages.TryGetValue(pageIndex, out TabPage? tabPage) && tabPage.Active == tabIndex;
+
+    private void RefreshTabbed(int pageIndex)
+    {
+        if (_tabPages.TryGetValue(pageIndex, out TabPage? tabPage))
+        {
+            tabPage.Tabs[tabPage.Active].Refresh();
+        }
     }
 
     // -------------------------------------------------------------- shortcuts
@@ -460,7 +623,7 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             // An async void handler must never let an exception crash the app.
-            AppLog.Error("A keyboard shortcut failed.", exception);
+            NotifyError("Keyboard shortcut", exception);
         }
     }
 
@@ -477,8 +640,7 @@ public partial class MainWindow : Window
         if (control && args.Key == Key.F)
         {
             args.Handled = true;
-            Go(1);
-            Dispatcher.UIThread.Post(() => _search?.Focus(), DispatcherPriority.Input);
+            FocusCurrentSearch();
             return;
         }
 
@@ -491,7 +653,7 @@ public partial class MainWindow : Window
 
         // One-step undo for the last reversible action. Never steal Ctrl+Z from a focused text
         // editor (it has its own undo); no-op when there is nothing reversible to undo.
-        bool editingText = args.Source is TextBox;
+        bool editingText = args.Source is TextBox { IsReadOnly: false } or NumericUpDown;
         if (control && args.Key == Key.Z && _viewModel.UndoLabel is not null && !editingText)
         {
             args.Handled = true;
@@ -510,12 +672,80 @@ public partial class MainWindow : Window
             }
         }
 
+        if (args.Key == Key.F1
+            || (!editingText && args.Key == Key.OemQuestion && args.KeyModifiers.HasFlag(KeyModifiers.Shift)))
+        {
+            args.Handled = true;
+            await ShowShortcutSheetAsync();
+            return;
+        }
+
         if (args.Key == Key.F5)
         {
-            // F5 refreshes; Ctrl+D / Ctrl+Shift+D trigger deployment. Matches accessibility expectation.
             args.Handled = true;
             RefreshAll();
+            Notify("Workspace refreshed.", "info", seconds: 2.5);
         }
+    }
+
+    private void FocusCurrentSearch()
+    {
+        if (_pageIndex == Pages.Library && IsActiveTab(Pages.Library, Tabs.LibraryMods))
+        {
+            _search?.Focus();
+            return;
+        }
+
+        if (_pageIndex == Pages.Activity && IsActiveTab(Pages.Activity, Tabs.ActivityHistory))
+        {
+            _historySearch?.Focus();
+            return;
+        }
+
+        GoTab(Pages.Library, Tabs.LibraryMods);
+        Dispatcher.UIThread.Post(() => _search?.Focus(), DispatcherPriority.Input);
+    }
+
+    private async Task ShowShortcutSheetAsync()
+    {
+        Window dialog = CreateStudioWindow("Keyboard shortcuts", 560, out StackPanel body);
+        body.Children.Add(Ui.Muted(
+            "These shortcuts work anywhere in the window except while typing in a text box.",
+            true, 11.5));
+
+        var rows = Ui.VStack(8);
+        foreach (var (keys, label) in new[]
+        {
+            ("Ctrl K", "Open the command palette"),
+            ("Ctrl F", "Search the current list (Library by default)"),
+            ("Ctrl D", "Deploy every enabled mod"),
+            ("Ctrl Z", "Undo the last reversible action (skipped while typing)"),
+            ("Ctrl 1…8", "Jump to a destination in sidebar order"),
+            ("F5", "Refresh workspace data"),
+            ("F1 or ?", "Open this shortcut sheet"),
+            ("Esc", "Close dialogs, the palette and this sheet"),
+            ("Enter", "Activate the focused card or primary action"),
+            ("Space", "Toggle enable or selection on the focused row"),
+        })
+        {
+            rows.Children.Add(Ui.ShortcutHint(keys, label));
+        }
+
+        body.Children.Add(Ui.Inset(rows, new Thickness(14)));
+        var close = Ui.Btn("Close", dialog.Close, "primary");
+        close.HorizontalAlignment = HorizontalAlignment.Right;
+        body.Children.Add(close);
+
+        dialog.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Escape)
+            {
+                args.Handled = true;
+                dialog.Close();
+            }
+        };
+        dialog.Opened += (_, _) => close.Focus();
+        await dialog.ShowDialog(this);
     }
 
     private void SetupDragDrop()
@@ -529,20 +759,272 @@ public partial class MainWindow : Window
 
         AddHandler(DragDrop.DropEvent, async (_, args) =>
         {
-            var items = args.DataTransfer.TryGetFiles();
-            if (items is null || items.Length == 0)
+            try
             {
-                return;
-            }
+                var items = args.DataTransfer.TryGetFiles();
+                if (items is null || items.Length == 0)
+                {
+                    return;
+                }
 
-            var paths = items.Select(item => item.TryGetLocalPath()).OfType<string>().ToList();
-            if (paths.Count > 0)
+                var paths = items.Select(item => item.TryGetLocalPath()).OfType<string>().ToList();
+                if (paths.Count > 0)
+                {
+                    await ImportPathsAsync(paths);
+                }
+            }
+            catch (Exception exception)
             {
-                await ImportPathsAsync(paths);
+                NotifyError("Drop import", exception);
             }
         });
     }
 
+    // ------------------------------------------------------- shell state/status
+    private GameState ComputeGameState()
+    {
+        string target = Settings.TargetPath.Trim();
+        bool targetExists = target.Length > 0 && Directory.Exists(target);
+        bool targetAllowed = false;
+        if (targetExists)
+        {
+            try
+            {
+                targetAllowed = TargetGuard.CheckFolder(target).Allowed;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("Target folder check failed: " + exception.Message);
+            }
+        }
+
+        var mods = _viewModel.Mods;
+        int deployed = mods.Count(mod => mod.Installed);
+        int enabled = mods.Count(mod => mod.Enabled);
+        int missingArchives = mods.Count(mod => !File.Exists(Path.Combine(_services.ModsDir, mod.Package)));
+        int conflicts = 0;
+        try
+        {
+            conflicts = _viewModel.Conflicts().Count;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Conflict count failed: " + exception.Message);
+        }
+
+        bool driftReady = string.Equals(_shellDriftPath, target, StringComparison.OrdinalIgnoreCase);
+        int driftedMods = driftReady ? _shellDriftMods : 0;
+        int driftedFiles = driftReady ? _shellDriftFiles : 0;
+        int missingDependencies = driftReady ? _shellMissingDeps : 0;
+
+        int lowSpace = 0;
+        if (targetExists)
+        {
+            try
+            {
+                string? volume = Path.GetPathRoot(Path.GetFullPath(target));
+                if (volume is not null)
+                {
+                    var drive = new DriveInfo(volume);
+                    if (drive.IsReady && drive.AvailableFreeSpace < 2L * 1024 * 1024 * 1024)
+                    {
+                        lowSpace = 1;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn("Free-space check skipped: " + exception.Message);
+            }
+        }
+
+        string gameFolder = Settings.GamePath.Trim();
+        if (gameFolder.Length == 0)
+        {
+            gameFolder = target;
+        }
+
+        bool hasGameFolder = gameFolder.Length > 0 && Directory.Exists(gameFolder);
+        bool gameDetected = false;
+        bool gameRunning = false;
+        bool loaderInstalled = false;
+        bool loaderValid = false;
+        bool probe = false;
+        bool safeMode = false;
+        if (hasGameFolder)
+        {
+            try
+            {
+                AsiLoaderStatus status = _viewModel.GameLoaderStatus(gameFolder);
+                gameDetected = status.GameDetected;
+                gameRunning = _viewModel.GameRunning(gameFolder);
+                loaderInstalled = status.LoaderPresent;
+                loaderValid = status.LoaderMatches;
+                probe = status.ProbeMode;
+                safeMode = _viewModel.GameConfig(gameFolder).SafeMode;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("Game status check failed: " + exception.Message);
+            }
+        }
+
+        var profileNames = _viewModel.Profiles().Select(profile => profile.Name).ToList();
+        var inputs = new GameStateInputs(
+            TargetPath: target,
+            TargetExists: targetExists,
+            TargetAllowed: targetAllowed,
+            AppliedProfile: Settings.AppliedProfile,
+            ModCount: mods.Count,
+            EnabledCount: enabled,
+            DeployedCount: deployed,
+            DriftedCount: driftedMods,
+            MissingArchiveCount: missingArchives,
+            UnresolvedConflictCount: conflicts,
+            MissingDependencyCount: missingDependencies,
+            LowSpaceCount: lowSpace,
+            HasGameFolder: hasGameFolder,
+            GameDetected: gameDetected,
+            GameRunning: gameRunning,
+            LoaderInstalled: loaderInstalled,
+            LoaderValid: loaderValid,
+            LoaderProbeMode: probe,
+            LoaderSafeMode: safeMode,
+            ProfileNames: profileNames);
+        if (driftedFiles < 0)
+        {
+            driftedFiles = 0;
+        }
+
+        return GameState.From(inputs);
+    }
+
+    internal void RefreshShellState()
+    {
+        if (_statusPill is null)
+        {
+            return;
+        }
+
+        GameState state = ComputeGameState();
+        Ui.SetStatusPill(_statusPill, state.StatusText, state.StatusTone);
+        _statusDetail.Text = $"{state.DeploymentText} · {state.TargetText}";
+
+        string target = Settings.TargetPath.Trim();
+        bool targetExists = target.Length > 0 && Directory.Exists(target);
+        _sideTargetPath.Text = target.Length == 0 ? "Not set" : targetExists ? target : "Folder missing";
+        _sideDeployment.Text = state.Deployment switch
+        {
+            DeploymentState.Modded => "Modded",
+            DeploymentState.NeedsAttention => "Needs attention",
+            _ => "Vanilla",
+        };
+        _sideProfile.Text = state.Profile == GameState.CustomSelection
+            ? "Custom selection"
+            : $"Profile: {state.Profile}";
+        _statusDot.Background = Ui.Brush(targetExists ? "GoodBrush" : "MutedBrush");
+        AutomationProperties.SetName(_statusCard,
+            $"{state.TargetText}. {state.DeploymentText}. {state.ProfileText}. Open Home.");
+        AutomationProperties.SetHelpText(_statusCard, "Open Home for the current state");
+
+        string? undoLabel = _viewModel.UndoLabel;
+        _undoPill.IsVisible = undoLabel is not null;
+        if (undoLabel is not null)
+        {
+            _undoPill.Content = "Undo";
+            ToolTip.SetTip(_undoPill, "Undo: " + undoLabel);
+            AutomationProperties.SetName(_undoPill, "Undo " + undoLabel);
+            AutomationProperties.SetHelpText(_undoPill, "Undo the last reversible action. Shortcut Ctrl+Z.");
+        }
+    }
+
+    private void KickShellDriftScan()
+    {
+        if (_shellDriftScanning)
+        {
+            return;
+        }
+
+        _ = RunShellDriftScanAsync();
+    }
+
+    private async Task RunShellDriftScanAsync()
+    {
+        _shellDriftScanning = true;
+        try
+        {
+            string target = Settings.TargetPath.Trim();
+            var installedIds = _viewModel.Mods.Where(mod => mod.Installed).Select(mod => mod.Id).ToList();
+            var enabledIds = _viewModel.Mods.Where(mod => mod.Enabled).Select(mod => mod.Id).ToList();
+            var result = await Task.Run(() =>
+            {
+                int driftedMods = 0;
+                int driftedFiles = 0;
+                int missingDeps = 0;
+                if (target.Length > 0 && Directory.Exists(target))
+                {
+                    foreach (string id in installedIds)
+                    {
+                        ModRecord? record = _viewModel.Get(id);
+                        if (record is null)
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            BaselineDrift drift = _viewModel.BaselineDrift(record, target);
+                            if (drift.IsDrifted)
+                            {
+                                driftedMods++;
+                                driftedFiles += drift.Files.Count;
+                            }
+                        }
+                        catch (Exception exception)
+                        {
+                            AppLog.Warn($"Drift scan skipped for '{record.Name}': {exception.Message}");
+                        }
+                    }
+                }
+
+                foreach (string id in enabledIds)
+                {
+                    ModRecord? record = _viewModel.Get(id);
+                    if (record is null)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        missingDeps += _viewModel.RequirementWarnings(record).Count;
+                    }
+                    catch (Exception exception)
+                    {
+                        AppLog.Warn($"Requirement scan skipped for '{record.Name}': {exception.Message}");
+                    }
+                }
+
+                return (driftedMods, driftedFiles, missingDeps);
+            });
+
+            _shellDriftMods = result.driftedMods;
+            _shellDriftFiles = result.driftedFiles;
+            _shellMissingDeps = result.missingDeps;
+            _shellDriftPath = target;
+            RefreshShellState();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn("Shell status scan failed: " + exception.Message);
+        }
+        finally
+        {
+            _shellDriftScanning = false;
+        }
+    }
+
+    // ------------------------------------------------------------- busy indicator
     private void BeginBusy(string message)
     {
         _busyCount++;
@@ -550,6 +1032,7 @@ public partial class MainWindow : Window
         _busyBar.IsIndeterminate = true;
         _busyBar.Value = 0;
         _busyPill.IsVisible = true;
+        AutomationProperties.SetName(_busyPill, message);
         Cursor = new Cursor(StandardCursorType.Wait);
     }
 
@@ -570,7 +1053,7 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------ navigation
     private void Go(int index)
     {
-        if (index < 0 || index >= Sections.Length)
+        if (index < 0 || index >= Pages.Count)
         {
             return;
         }
@@ -586,6 +1069,7 @@ public partial class MainWindow : Window
             _pages[index] = page;
         }
 
+        bool changed = _pageIndex != index;
         _pageIndex = index;
         _pageHost.Content = page;
         foreach (var (sectionIndex, button) in _navButtons)
@@ -594,50 +1078,52 @@ public partial class MainWindow : Window
         }
 
         _pageTitle.Text = Sections[index].Title;
+        _subtitleText.Text = Sections[index].Subtitle;
 
-        AnimatePage(page);
-        RefreshTarget();
-
-        switch (index)
+        if (changed)
         {
-            case 0:
-                RefreshOverview();
-                break;
-            case 1:
-                RefreshLibrary();
-                break;
-            case 2:
-                RefreshOrder();
-                break;
-            case 3:
-                RefreshProfiles();
-                break;
-            case 5:
-                RefreshHistory();
-                break;
-            case 6:
-                RefreshSettings();
-                break;
-            case 7:
-                RefreshAssets();
-                break;
-            case 8:
-                RefreshHealth();
-                break;
-            case 9:
-                RefreshTrashPage();
-                break;
+            AnimatePage(page);
         }
+
+        RefreshPage(index);
+        RefreshShellState();
+        KickShellDriftScan();
 
         if (Settings.RememberLastPage && Settings.LastPage != index)
         {
             Settings.LastPage = index;
             _services.Settings.Save();
         }
+    }
 
-        if (IsLoaded)
+    private void GoTab(int pageIndex, int tabIndex)
+    {
+        Go(pageIndex);
+        if (_tabPages.TryGetValue(pageIndex, out TabPage? tabPage))
         {
-            Dispatcher.UIThread.Post(ApplyFontScale, DispatcherPriority.Render);
+            SelectTab(tabPage, tabIndex);
+            PersistTab(pageIndex, tabIndex);
+        }
+    }
+
+    private void RefreshPage(int pageIndex)
+    {
+        switch (pageIndex)
+        {
+            case Pages.Home:
+            case Pages.Library:
+            case Pages.Profiles:
+            case Pages.Game:
+            case Pages.Target:
+            case Pages.Activity:
+                RefreshTabbed(pageIndex);
+                break;
+            case Pages.LoadOrder:
+                RefreshOrder();
+                break;
+            case Pages.Settings:
+                RefreshSettings();
+                break;
         }
     }
 
@@ -659,32 +1145,27 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------- refresh
     private void RefreshAll()
     {
-        // Any library or deployment change can change drift; the Health page rescans when shown.
+        // Any library or deployment change can change drift; the Health tab rescans when shown.
         _healthDirty = true;
-        if (_pages.ContainsKey(0)) RefreshOverview();
-        if (_pages.ContainsKey(1)) RefreshLibrary();
-        if (_pages.ContainsKey(2)) RefreshOrder();
-        if (_pages.ContainsKey(3)) RefreshProfiles();
-        if (_pages.ContainsKey(5)) RefreshHistory();
-        if (_pages.ContainsKey(6)) RefreshSettings();
-        if (_pages.ContainsKey(7)) RefreshAssets();
-        if (_pages.ContainsKey(8)) RefreshHealth();
-        if (_pages.ContainsKey(9)) RefreshTrashPage();
-        RefreshTarget();
-        RefreshSidebarProfile();
-        Dispatcher.UIThread.Post(ApplyFontScale, DispatcherPriority.Render);
+        foreach (int index in _pages.Keys.OrderBy(index => index).ToList())
+        {
+            RefreshPage(index);
+        }
+
+        RefreshShellState();
+        KickShellDriftScan();
     }
 
     private void SelectMod(string modId)
     {
         _selectedModId = modId;
-        if (_pageIndex == 1)
+        if (_pageIndex == Pages.Library && IsActiveTab(Pages.Library, Tabs.LibraryMods))
         {
             RefreshLibrary();
         }
         else
         {
-            Go(1);
+            GoTab(Pages.Library, Tabs.LibraryMods);
         }
     }
 
@@ -735,88 +1216,9 @@ public partial class MainWindow : Window
             : "Compact";
         _services.Settings.Save();
         ApplyDensity();
-        if (_pages.ContainsKey(6))
+        if (_pages.ContainsKey(Pages.Settings))
         {
             RefreshSettings();
-        }
-    }
-
-    internal void ApplyFontScale()
-    {
-        double scale = Math.Clamp(Settings.FontSize, 10, 16) / 13d;
-        var controls = new List<Control>();
-        var pending = new Stack<Visual>();
-        pending.Push(RootGrid);
-
-        while (pending.Count > 0)
-        {
-            Visual visual = pending.Pop();
-            if (visual is Control control)
-            {
-                controls.Add(control);
-            }
-
-            foreach (Visual child in visual.GetVisualChildren())
-            {
-                pending.Push(child);
-            }
-        }
-
-        foreach (Control control in controls)
-        {
-            if (TryGetFontSize(control, out double size) && !_baseFontSizes.ContainsKey(control))
-            {
-                _baseFontSizes.Add(control, size);
-            }
-
-            // Line height must scale with the font, otherwise descenders are clipped as text grows.
-            if (control is TextBlock block && !double.IsNaN(block.LineHeight)
-                && !_baseLineHeights.ContainsKey(control))
-            {
-                _baseLineHeights.Add(control, block.LineHeight);
-            }
-        }
-
-        foreach (Control control in controls)
-        {
-            if (_baseFontSizes.TryGetValue(control, out double size))
-            {
-                SetFontSize(control, size * scale);
-            }
-
-            if (control is TextBlock block && _baseLineHeights.TryGetValue(control, out double lineHeight))
-            {
-                block.LineHeight = lineHeight * scale;
-            }
-        }
-    }
-
-    private static bool TryGetFontSize(Control control, out double size)
-    {
-        switch (control)
-        {
-            case TextBlock textBlock:
-                size = textBlock.FontSize;
-                return true;
-            case TemplatedControl templatedControl:
-                size = templatedControl.FontSize;
-                return true;
-            default:
-                size = 0;
-                return false;
-        }
-    }
-
-    private static void SetFontSize(Control control, double size)
-    {
-        switch (control)
-        {
-            case TextBlock textBlock:
-                textBlock.FontSize = size;
-                break;
-            case TemplatedControl templatedControl:
-                templatedControl.FontSize = size;
-                break;
         }
     }
 }

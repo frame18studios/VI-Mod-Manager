@@ -49,7 +49,7 @@ public partial class MainWindow
         var activityBody = Ui.VStack(10);
         var actHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         actHeader.Children.Add(Ui.H2("Recent activity"));
-        var viewAll = Ui.Btn("View all →", () => Go(5), "link");
+        var viewAll = Ui.Btn("View all →", () => GoTab(Pages.Activity, Tabs.ActivityHistory), "link");
         viewAll.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(viewAll, 1);
         actHeader.Children.Add(viewAll);
@@ -117,7 +117,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    Go(6);
+                    GoTab(Pages.Activity, Tabs.ActivityHistory);
                 }
             };
             checks.Add(("Interrupted operation: " + recovery, "Open log →", openLog, true));
@@ -144,7 +144,7 @@ public partial class MainWindow
             {
                 checks.Add((
                     $"{driftedFiles} file(s) in {driftedMods} package(s) changed outside the app.",
-                    "Health →", () => Go(8), true));
+                    "Health →", () => GoTab(Pages.Home, Tabs.HomeHealth), true));
             }
         }
 
@@ -155,23 +155,23 @@ public partial class MainWindow
 
         if (target.Length == 0)
         {
-            checks.Add(("No target folder.", "Set folder →", () => Go(4), true));
+            checks.Add(("No target folder.", "Set folder →", () => Go(Pages.Target), true));
         }
         else if (!Directory.Exists(target))
         {
-            checks.Add(("Target folder is missing.", "Fix →", () => Go(4), true));
+            checks.Add(("Target folder is missing.", "Fix →", () => Go(Pages.Target), true));
         }
 
         int conflicts = _viewModel.Conflicts().Count;
         if (conflicts > 0)
         {
-            checks.Add(($"{conflicts} path overlap(s).", "Load order →", () => Go(2), true));
+            checks.Add(($"{conflicts} path overlap(s).", "Load order →", () => Go(Pages.LoadOrder), true));
         }
 
         int missing = mods.Count(mod => !File.Exists(Path.Combine(_services.ModsDir, mod.Package)));
         if (missing > 0)
         {
-            checks.Add(($"{missing} archive(s) missing.", "Library →", () => Go(1), true));
+            checks.Add(($"{missing} archive(s) missing.", "Library →", () => Go(Pages.Library), true));
         }
 
         int duplicates = mods
@@ -181,7 +181,7 @@ public partial class MainWindow
             .Sum(group => group.Count() - 1);
         if (duplicates > 0)
         {
-            checks.Add(($"{duplicates} duplicate package(s).", "Library →", () => Go(1), false));
+            checks.Add(($"{duplicates} duplicate package(s).", "Library →", () => Go(Pages.Library), false));
         }
 
         if (checks.Count == 0)

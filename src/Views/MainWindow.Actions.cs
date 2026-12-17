@@ -151,7 +151,7 @@ public partial class MainWindow
         if (last is not null)
         {
             _selectedModId = last.Id;
-            Go(1);
+            Go(Pages.Library);
         }
 
         string message = $"Imported {imported} item(s).";
@@ -182,7 +182,7 @@ public partial class MainWindow
             {
                 await Dialogs.Info(this, "Target folder required",
                     "Choose a target folder first. Variables can still be edited without one.");
-                Go(4);
+                Go(Pages.Target);
             }
 
             return null;
@@ -194,7 +194,7 @@ public partial class MainWindow
             {
                 await Dialogs.Info(this, "Target folder missing",
                     $"The saved target folder does not exist:\n{path}\n\nPick it again before deploying.");
-                Go(4);
+                Go(Pages.Target);
             }
 
             return null;
@@ -206,7 +206,7 @@ public partial class MainWindow
             if (warn)
             {
                 await Dialogs.Info(this, "Target folder unavailable", guard.Message);
-                Go(4);
+                Go(Pages.Target);
             }
 
             return null;
@@ -248,6 +248,7 @@ public partial class MainWindow
                 ? "No config file declared — variables stay saved in the app."
                 : $"Variables written to {outcome.ConfigPath} in the target folder.");
             await Dialogs.Info(this, "Package deployed", string.Join("\n", lines));
+            NotifyUndoAvailable($"{mod.Name} deployed.");
         }
         catch (Exception exception)
         {
@@ -533,6 +534,10 @@ public partial class MainWindow
 
             await Dialogs.Info(this, summary.Failed.Count > 0 ? "Finished with problems" : "Load complete",
                 string.Join("\n", lines));
+            if (summary.Failed.Count == 0)
+            {
+                NotifyUndoAvailable($"{summary.Loaded.Count} mod(s) deployed.");
+            }
         }
         catch (Exception exception)
         {
@@ -603,6 +608,10 @@ public partial class MainWindow
         }
 
         await Dialogs.Info(this, errors.Count == 0 ? "Unload complete" : "Unload finished with problems", message);
+        if (errors.Count == 0)
+        {
+            NotifyUndoAvailable($"{loaded.Count} mod(s) unloaded.");
+        }
     }
 
     private void ToggleSelected(ModRecord mod)
@@ -947,6 +956,8 @@ public partial class MainWindow
             string? targetDir = await TargetDirOrWarnAsync(warn: false);
             BeginBusy($"Applying profile “{profile.Name}”…");
             int applied = _viewModel.ApplyProfile(profile, targetDir);
+            Settings.AppliedProfile = profile.Name;
+            _services.Settings.Save();
             RefreshAll();
             await Dialogs.Info(this, "Profile applied",
                 $"{applied} mod configuration(s) restored from “{profile.Name}”." +
@@ -986,6 +997,12 @@ public partial class MainWindow
         try
         {
             ProfileSwitchResult result = await Task.Run(() => _viewModel.SwitchProfile(profile, targetDir));
+            if (result.Failed.Count == 0)
+            {
+                Settings.AppliedProfile = profile.Name;
+                _services.Settings.Save();
+            }
+
             RefreshAll();
 
             var lines = new List<string>
@@ -1028,6 +1045,12 @@ public partial class MainWindow
         }
 
         _viewModel.RenameProfile(profile, name);
+        if (string.Equals(Settings.AppliedProfile, profile.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            Settings.AppliedProfile = name.Trim();
+            _services.Settings.Save();
+        }
+
         RefreshProfiles();
     }
 
@@ -1041,6 +1064,12 @@ public partial class MainWindow
         }
 
         _viewModel.DeleteProfile(profile);
+        if (string.Equals(Settings.AppliedProfile, profile.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            Settings.AppliedProfile = "";
+            _services.Settings.Save();
+        }
+
         RefreshProfiles();
     }
 

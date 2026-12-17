@@ -8,6 +8,13 @@ public sealed class AppSettings
 {
     public const int MinDownloadMb = 64;
     public const int MaxDownloadMbLimit = 65536;
+    public const double MinWindowWidth = 1040;
+    public const double MinWindowHeight = 660;
+    public const double DefaultWindowWidth = 1280;
+    public const double DefaultWindowHeight = 820;
+    public const double MinLibraryListWidth = 260;
+    public const double MaxLibraryListWidth = 760;
+    public const double DefaultLibraryListWidth = 460;
 
     // ---- appearance -------------------------------------------------------
     public string Accent { get; set; } = "#ff5ca8";
@@ -49,8 +56,29 @@ public sealed class AppSettings
     public List<string> SavedTargets { get; set; } = new();
 
     public bool RememberLastPage { get; set; } = true;
-    public string StartPage { get; set; } = "Overview";
+    public string StartPage { get; set; } = "Home";
     public int LastPage { get; set; }
+    /// <summary>Optional game install folder chosen during first-run setup (local only).</summary>
+    public string GamePath { get; set; } = "";
+    /// <summary>Name of the profile whose switch/apply last succeeded, if any.</summary>
+    public string AppliedProfile { get; set; } = "";
+    /// <summary>True once the first-run wizard has been completed or skipped.</summary>
+    public bool FirstRunCompleted { get; set; }
+
+    // ---- window and workspace layout (local persistence) -------------------
+    public double WindowWidth { get; set; } = DefaultWindowWidth;
+    public double WindowHeight { get; set; } = DefaultWindowHeight;
+    public double WindowX { get; set; } = double.NaN;
+    public double WindowY { get; set; } = double.NaN;
+    public bool WindowMaximized { get; set; }
+    public double LibraryListWidth { get; set; } = DefaultLibraryListWidth;
+    public string LibraryTab { get; set; } = "Library";
+    public string LibrarySearch { get; set; } = "";
+    public string LibraryKindFilter { get; set; } = "All";
+    public string LibraryStatusFilter { get; set; } = "All";
+    public string LibrarySort { get; set; } = "Load order";
+    /// <summary>Last save folder used by Game → Saves (local path, never uploaded).</summary>
+    public string SaveFolder { get; set; } = "";
 
     // ---- behaviour --------------------------------------------------------
     public bool ConfirmDelete { get; set; } = true;
@@ -85,6 +113,13 @@ public sealed class AppSettings
     /// </summary>
     public bool UseTargetHardLinks { get; set; }
 
+    /// <summary>
+    /// The first-run wizard appears only when setup has never been finished/skipped and no target
+    /// folder is saved (fresh settings or an existing workspace without a target).
+    /// </summary>
+    public bool ShouldShowFirstRun() =>
+        !FirstRunCompleted && string.IsNullOrWhiteSpace(TargetPath);
+
     /// <summary>Clamps values loaded from older or hand-edited settings documents.</summary>
     public void Normalize()
     {
@@ -93,6 +128,35 @@ public sealed class AppSettings
         TrashMaxItems = System.Math.Clamp(TrashMaxItems, 0, 10000);
         RecentLinks ??= new List<string>();
         SavedTargets ??= new List<string>();
+        GamePath = (GamePath ?? "").Trim();
+        AppliedProfile = (AppliedProfile ?? "").Trim();
+        LibrarySearch ??= "";
+        LibraryTab = string.Equals(LibraryTab, "Files", StringComparison.OrdinalIgnoreCase) ? "Files" : "Library";
+        LibraryKindFilter = string.IsNullOrWhiteSpace(LibraryKindFilter) ? "All" : LibraryKindFilter.Trim();
+        LibraryStatusFilter = LibraryStatusFilter is "Enabled" or "Disabled" or "Deployed" or "Not deployed"
+            ? LibraryStatusFilter
+            : "All";
+        LibrarySort = LibrarySort is "Name" or "Size" ? LibrarySort : "Load order";
+        SaveFolder = (SaveFolder ?? "").Trim();
+        LibraryListWidth = double.IsFinite(LibraryListWidth)
+            ? System.Math.Clamp(LibraryListWidth, MinLibraryListWidth, MaxLibraryListWidth)
+            : DefaultLibraryListWidth;
+        WindowWidth = double.IsFinite(WindowWidth)
+            ? System.Math.Clamp(WindowWidth, MinWindowWidth, 7680)
+            : DefaultWindowWidth;
+        WindowHeight = double.IsFinite(WindowHeight)
+            ? System.Math.Clamp(WindowHeight, MinWindowHeight, 4320)
+            : DefaultWindowHeight;
+        if (!double.IsFinite(WindowX))
+        {
+            WindowX = double.NaN;
+        }
+
+        if (!double.IsFinite(WindowY))
+        {
+            WindowY = double.NaN;
+        }
+
         SavedTargets = SavedTargets
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => path.Trim())
@@ -129,8 +193,23 @@ public sealed class AppSettings
         TargetPath = "";
         SavedTargets = new List<string>();
         RememberLastPage = true;
-        StartPage = "Overview";
+        StartPage = "Home";
         LastPage = 0;
+        GamePath = "";
+        AppliedProfile = "";
+        FirstRunCompleted = false;
+        WindowWidth = DefaultWindowWidth;
+        WindowHeight = DefaultWindowHeight;
+        WindowX = double.NaN;
+        WindowY = double.NaN;
+        WindowMaximized = false;
+        LibraryListWidth = DefaultLibraryListWidth;
+        LibraryTab = "Library";
+        LibrarySearch = "";
+        LibraryKindFilter = "All";
+        LibraryStatusFilter = "All";
+        LibrarySort = "Load order";
+        SaveFolder = "";
         ConfirmDelete = true;
         ConfirmUnload = true;
         AutoVerifyImport = true;

@@ -27,16 +27,8 @@ public partial class MainWindow
     private int _backupScan;
     private TextBlock _treeInfo = null!;
     private StackPanel _savedTargetsPanel = null!;
-    private TextBlock _gameInfo = null!;
-    private Button _gameInstallButton = null!;
-    private Button _gameLaunchButton = null!;
-    private Button _gameModeButton = null!;
-    private Button _gameRemoveButton = null!;
-    private Button _gameSafeModeButton = null!;
-    private Button _gameOrderButton = null!;
-    private Button _gameBuildButton = null!;
 
-    private Control BuildTargetPage()
+    private Control BuildTargetFolderTab()
     {
         var root = Ui.VStack(14);
 
@@ -74,45 +66,24 @@ public partial class MainWindow
             false, 10.5));
         root.Children.Add(card);
 
-        var (gameCard, gameBody) = SectionCard("Game integration");
-        gameBody.Children.Add(Ui.Muted(
-            "Darner loads winmm.dll from the game folder. VIMM installs its loader under that host name "
-            + "and keeps its config and log in the VIMM folder. "
-            + "Game data and .asi files are never changed here.",
-            true, 11.5));
-        _gameInfo = Ui.Muted("Choose a game folder to detect the compatibility layer.", true, 11.5);
-        gameBody.Children.Add(_gameInfo);
-        var gameRow = new WrapPanel();
-        _gameLaunchButton = Ui.BusyBtn("Launch Darner", LaunchGameAsync, "primary chip",
-            "Start the game from this folder (explicit, never automatic)");
-        gameRow.Children.Add(Spaced(_gameLaunchButton));
-        _gameInstallButton = Ui.BusyBtn("Install loader", InstallGameLoaderAsync, "soft chip",
-            "Copy the loader in as winmm.dll; starts in probe mode");
-        gameRow.Children.Add(Spaced(_gameInstallButton));
-        _gameModeButton = Ui.BusyBtn("Probe only", ToggleGameLoaderModeAsync, "ghost chip",
-            "Switch between listing .asi files and loading them");
-        gameRow.Children.Add(Spaced(_gameModeButton));
-        _gameRemoveButton = Ui.BusyBtn("Remove", RemoveGameLoaderAsync, "ghost chip",
-            "Remove the winmm.dll loader and the generated config");
-        gameRow.Children.Add(Spaced(_gameRemoveButton));
-        gameRow.Children.Add(Spaced(Ui.BusyBtn("View log", ShowGameLoaderLogAsync, "ghost chip",
-            "Read the loader's last run from this game folder")));
-        _gameSafeModeButton = Ui.BusyBtn("Safe mode", ToggleGameSafeModeAsync, "ghost chip",
-            "Skip every .asi on the next run while keeping the loader installed");
-        gameRow.Children.Add(Spaced(_gameSafeModeButton));
-        _gameOrderButton = Ui.BusyBtn("Load order", EditGameLoadOrderAsync, "ghost chip",
-            "Pin which .asi files load first");
-        gameRow.Children.Add(Spaced(_gameOrderButton));
-        _gameBuildButton = Ui.BusyBtn("Label build", LabelGameBuildAsync, "ghost chip",
-            "Give this game executable a version name for compatibility checks");
-        gameRow.Children.Add(Spaced(_gameBuildButton));
-        gameRow.Children.Add(Spaced(Ui.BusyBtn("Sessions", ShowGameSessions, "ghost chip",
-            "Local record of loader changes")));
-        gameBody.Children.Add(gameRow);
-        gameBody.Children.Add(Ui.Muted(
-            "Probe writes a log but runs nothing. Loading executes each .asi inside Darner; "
-            + "close Darner before installing or removing.", true, 10.5));
-        root.Children.Add(gameCard);
+        var (savedCard, savedBody) = SectionCard("Saved folders");
+        savedBody.Children.Add(Ui.Muted("Switch between folders you have saved. Paths stay on this computer.", false, 10.5));
+        _savedTargetsPanel = Ui.VStack(6);
+        savedBody.Children.Add(_savedTargetsPanel);
+        root.Children.Add(savedCard);
+
+        var contentsBody = Ui.VStack(10);
+        contentsBody.Children.Add(Ui.SectionHeader("Directory preview"));
+        _targetFolders = Ui.Mono("Select a folder to see its top-level layout.", true);
+        contentsBody.Children.Add(Ui.Inset(_targetFolders, new Thickness(16)));
+        root.Children.Add(Ui.Panel(contentsBody, "panel"));
+
+        return PageScroller(root);
+    }
+
+    private Control BuildTargetSnapshotsTab()
+    {
+        var root = Ui.VStack(14);
 
         var (treeCard, treeBody) = SectionCard("Pristine snapshot");
         treeBody.Children.Add(Ui.Muted(
@@ -131,11 +102,30 @@ public partial class MainWindow
         treeBody.Children.Add(treeRow);
         root.Children.Add(treeCard);
 
-        var (savedCard, savedBody) = SectionCard("Saved folders");
-        savedBody.Children.Add(Ui.Muted("Switch between folders you have saved. Paths stay on this computer.", false, 10.5));
-        _savedTargetsPanel = Ui.VStack(6);
-        savedBody.Children.Add(_savedTargetsPanel);
-        root.Children.Add(savedCard);
+        var backupsBody = Ui.VStack(10);
+        var backupsHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        backupsHeader.Children.Add(Ui.H2("Backups"));
+        var openBackups = Ui.Btn("Open", () => OpenFolderInExplorer(_services.BackupsDir), "soft chip",
+            "Open the backups folder");
+        openBackups.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(openBackups, 1);
+        backupsHeader.Children.Add(openBackups);
+        var rescanBackups = Ui.BusyBtn("Rescan", RefreshBackups, "ghost chip");
+        rescanBackups.Margin = new Thickness(6, 0, 0, 0);
+        Grid.SetColumn(rescanBackups, 2);
+        backupsHeader.Children.Add(rescanBackups);
+        backupsBody.Children.Add(backupsHeader);
+
+        _backupsInfo = Ui.Muted("Scanning…", true, 11.5);
+        backupsBody.Children.Add(Ui.Inset(_backupsInfo, new Thickness(16)));
+
+        root.Children.Add(Ui.Panel(backupsBody, "panel-soft"));
+        return PageScroller(root);
+    }
+
+    private Control BuildTargetScriptsTab()
+    {
+        var root = Ui.VStack(14);
 
         var (scriptCard, scriptBody) = SectionCard("Script files (file-only)");
         scriptBody.Children.Add(Ui.Muted(
@@ -146,7 +136,7 @@ public partial class MainWindow
         scriptBody.Children.Add(_scriptInfo);
         _scriptPanel = Ui.VStack(6);
         scriptBody.Children.Add(_scriptPanel);
-        scriptBody.Children.Add(Ui.Btn("Rescan scripts", RefreshScripts, "ghost chip"));
+        scriptBody.Children.Add(Ui.Btn("Rescan scripts", RefreshTargetScripts, "ghost chip"));
         scriptBody.Children.Add(Ui.Rule(8, 2));
         scriptBody.Children.Add(Ui.Text("Saved script sets", null, true, 12.5));
         _scriptSetCombo = new ComboBox
@@ -168,6 +158,13 @@ public partial class MainWindow
             true, 10.5));
         root.Children.Add(scriptCard);
 
+        return PageScroller(root);
+    }
+
+    private Control BuildTargetContainersTab()
+    {
+        var root = Ui.VStack(14);
+
         var (opaqueCard, opaqueBody) = SectionCard("Opaque containers (handoff only)");
         opaqueBody.Children.Add(Ui.Muted(
             "Lists `.rpf`/`.rpf9` and locally registered opaque file types in the chosen folder. "
@@ -179,7 +176,7 @@ public partial class MainWindow
         _opaquePanel = Ui.VStack(6);
         opaqueBody.Children.Add(_opaquePanel);
         var opaqueRow = new WrapPanel();
-        opaqueRow.Children.Add(Spaced(Ui.Btn("Rescan containers", RefreshOpaqueContainers, "ghost chip")));
+        opaqueRow.Children.Add(Spaced(Ui.Btn("Rescan containers", RefreshTargetContainers, "ghost chip")));
         opaqueRow.Children.Add(Spaced(Ui.BusyBtn("Export list…", ExportOpaqueInventoryAsync, "soft chip")));
         opaqueRow.Children.Add(Spaced(Ui.Btn("Adapters folder",
             () => OpenFolderInExplorer(_viewModel.OpaqueAdaptersDirectory), "ghost chip",
@@ -187,37 +184,6 @@ public partial class MainWindow
         opaqueBody.Children.Add(opaqueRow);
         root.Children.Add(opaqueCard);
 
-        var lower = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-
-        var contentsBody = Ui.VStack(10);
-        contentsBody.Children.Add(Ui.SectionHeader("Directory preview"));
-        _targetFolders = Ui.Mono("Select a folder to see its top-level layout.", true);
-        contentsBody.Children.Add(Ui.Inset(_targetFolders, new Thickness(16)));
-        lower.Children.Add(Ui.Panel(contentsBody, "panel"));
-
-        var backupsBody = Ui.VStack(10);
-        var backupsHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
-        backupsHeader.Children.Add(Ui.H2("Backups"));
-        var openBackups = Ui.Btn("Open", () => OpenFolderInExplorer(_services.BackupsDir), "soft chip",
-            "Open the backups folder");
-        openBackups.Margin = new Thickness(8, 0, 0, 0);
-        Grid.SetColumn(openBackups, 1);
-        backupsHeader.Children.Add(openBackups);
-        var rescanBackups = Ui.Btn("Rescan", RefreshBackups, "ghost chip");
-        rescanBackups.Margin = new Thickness(6, 0, 0, 0);
-        Grid.SetColumn(rescanBackups, 2);
-        backupsHeader.Children.Add(rescanBackups);
-        backupsBody.Children.Add(backupsHeader);
-
-        _backupsInfo = Ui.Muted("Scanning…", true, 11.5);
-        backupsBody.Children.Add(Ui.Inset(_backupsInfo, new Thickness(16)));
-
-        var backups = Ui.Panel(backupsBody, "panel-soft");
-        backups.Margin = new Thickness(16, 0, 0, 0);
-        Grid.SetColumn(backups, 1);
-        lower.Children.Add(backups);
-
-        root.Children.Add(lower);
         return PageScroller(root);
     }
 
@@ -232,9 +198,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Rebuilds the Target page. Page refresh uses a cheap folder check; the full process guard
-    /// runs only on an explicit Rescan or before a destructive action. Each section is isolated so
-    /// one failing scan cannot crash the app.
+    /// Re-checks the target and refreshes only the visible Target tab. Other tabs refresh when
+    /// they are selected, so navigating never runs every scan at once.
     /// </summary>
     private void RefreshTarget(bool fullGuard = false)
     {
@@ -246,7 +211,11 @@ public partial class MainWindow
         _refreshing = true;
         try
         {
-            RefreshTargetCore(fullGuard);
+            UpdateTargetGuard(fullGuard);
+            if (_tabPages.TryGetValue(Pages.Target, out TabPage? tabPage))
+            {
+                tabPage.Tabs[tabPage.Active].Refresh();
+            }
         }
         catch (Exception exception)
         {
@@ -258,37 +227,30 @@ public partial class MainWindow
         }
     }
 
-    private void RefreshTargetCore(bool fullGuard)
+    private void UpdateTargetGuard(bool fullGuard)
     {
         string path = _services.Settings.Current.TargetPath.Trim();
         bool hasPath = path.Length > 0 && Directory.Exists(path);
-        TargetGuardResult guard;
         if (!string.Equals(path, _guardPath, StringComparison.OrdinalIgnoreCase) || fullGuard)
         {
-            guard = hasPath
+            _guardResult = hasPath
                 ? (fullGuard ? TargetGuard.Check(path) : TargetGuard.CheckFolder(path))
                 : new TargetGuardResult(false, "", Array.Empty<string>());
             _guardPath = path;
-            _guardResult = guard;
         }
-        else
-        {
-            guard = _guardResult;
-        }
+    }
 
-        bool usable = hasPath && guard.Allowed;
-
-        _targetChip.Text = !hasPath ? "NO TARGET" : guard.Allowed ? "TARGET READY" : "TARGET BLOCKED";
-        _targetChip.Foreground = Ui.Brush(usable ? "GoodBrush" : "MutedBrush");
-        _targetChipBorder.Background = Ui.Brush(usable ? "GoodSoftBrush" : "PanelBrush");
-        _targetChipBorder.BorderBrush = Ui.Brush(usable ? "GoodBrush" : "LineStrongBrush");
-        _sideTargetPath.Text = hasPath ? path : "Not set";
-        _statusDot.Background = Ui.Brush(usable ? "GoodBrush" : "MutedBrush");
-
-        if (_pageIndex != 4 || _targetPath is null || _targetInfo is null || _targetFolders is null)
+    private void RefreshTargetFolder()
+    {
+        if (_targetPath is null || _targetInfo is null || _targetFolders is null)
         {
             return;
         }
+
+        UpdateTargetGuard(false);
+        string path = _services.Settings.Current.TargetPath.Trim();
+        bool hasPath = path.Length > 0 && Directory.Exists(path);
+        TargetGuardResult guard = _guardResult;
 
         if (!hasPath)
         {
@@ -323,13 +285,24 @@ public partial class MainWindow
             }
         }
 
-        SafeRefresh("backups", RefreshBackups);
+        SafeRefresh("saved targets", RefreshSavedTargets);
+    }
+
+    private void RefreshTargetSnapshots()
+    {
+        SafeRefresh("tree baseline", RefreshTreeBaseline);
+        Ui.RunGuarded(this, "Backups", RefreshBackups);
+    }
+
+    private void RefreshTargetScripts()
+    {
         SafeRefresh("scripts", RefreshScripts);
         SafeRefresh("script sets", RefreshScriptSets);
+    }
+
+    private void RefreshTargetContainers()
+    {
         SafeRefresh("opaque containers", RefreshOpaqueContainers);
-        SafeRefresh("tree baseline", RefreshTreeBaseline);
-        SafeRefresh("saved targets", RefreshSavedTargets);
-        SafeRefresh("game integration", RefreshGameIntegration);
     }
 
     private static void SafeRefresh(string name, Action action)
@@ -488,9 +461,13 @@ public partial class MainWindow
                     _services.Settings.Current.TargetPath = path;
                     _services.Settings.Current.RememberTarget(path);
                     _services.Settings.Save();
-                    _targetPath.Text = path;
+                    if (_targetPath is not null)
+                    {
+                        _targetPath.Text = path;
+                    }
+
                     _guardPath = null;
-                    RefreshTarget();
+                    RefreshTargetFolder();
                 },
                 isCurrent ? "soft chip" : "ghost chip");
             use.Margin = new Thickness(10, 0, 6, 0);
@@ -759,7 +736,7 @@ public partial class MainWindow
     /// recursive walk runs off the UI thread and is bounded, so a large backup store cannot freeze
     /// or crash the window.
     /// </summary>
-    private async void RefreshBackups()
+    private async Task RefreshBackups()
     {
         if (_backupsInfo is null)
         {
@@ -811,7 +788,6 @@ public partial class MainWindow
         }
         catch (Exception exception)
         {
-            // An async void method must never let an exception escape and crash the app.
             AppLog.Error("Backup summary could not be displayed.", exception);
         }
     }
@@ -875,352 +851,6 @@ public partial class MainWindow
         }
 
         return new BackupStats(installs, files, bytes, newest, truncated);
-    }
-
-    private void RefreshGameIntegration()
-    {
-        if (_gameInfo is null || _gameInstallButton is null || _gameModeButton is null
-            || _gameRemoveButton is null || _gameSafeModeButton is null || _gameOrderButton is null
-            || _gameLaunchButton is null || _gameBuildButton is null)
-        {
-            return;
-        }
-
-        string path = Settings.TargetPath.Trim();
-        AsiLoaderStatus status = _viewModel.GameLoaderStatus(path);
-        AsiConfig config = _viewModel.GameConfig(path);
-        IReadOnlyList<AsiPluginInfo> plugins = status.GameDetected
-            ? _viewModel.GamePlugins(path)
-            : Array.Empty<AsiPluginInfo>();
-        AsiLogSummary log = status.GameDetected
-            ? _viewModel.GameLogSummary(path)
-            : new AsiLogSummary(0, 0, "", Array.Empty<string>());
-        bool gameChanged = status.GameDetected && _viewModel.GameChangedSinceLastSession(path);
-
-        var lines = new List<string> { status.Message };
-        bool running = status.GameDetected && _viewModel.GameRunning(path);
-        if (status.GameDetected)
-        {
-            if (running)
-            {
-                lines.Add("Darner is running; loader files are locked until it closes.");
-            }
-
-            lines.Add(
-                $"{plugins.Count} plugin(s) · {plugins.Count(p => p.Enabled)} enabled · "
-                + $"{(config.SafeMode ? "safe mode" : config.ProbeMode ? "probe" : "loading")}");
-            if (log.Loaded > 0 || log.Failed > 0)
-            {
-                lines.Add($"Last log: {log.Loaded} loaded, {log.Failed} failed"
-                    + (log.LastFinished.Length == 0 ? "" : $" · {log.LastFinished}"));
-            }
-
-            GameBuildRecord? build = _viewModel.GameBuild(path);
-            if (build is not null)
-            {
-                lines.Add("Game build: " + (build.Label.Length > 0 ? build.Label : build.HashPrefix));
-            }
-
-            int mismatches = _viewModel.GameCompatibility(path).Count(item => item.State == "mismatch");
-            if (mismatches > 0)
-            {
-                lines.Add($"⚠ {mismatches} package(s) declare a different game version than this build.");
-            }
-
-            if (gameChanged)
-            {
-                lines.Add("⚠ The game executable changed since the last recorded session (possible update).");
-            }
-        }
-
-        if (path.Length > 0 && Directory.Exists(path))
-        {
-            GameSessionRecord? latest = _viewModel.GameSessions(path).FirstOrDefault();
-            if (latest is not null)
-            {
-                lines.Add($"Last change {latest.At}: {latest.Mode}");
-            }
-        }
-
-        _gameInfo.Text = string.Join("\n", lines);
-
-        bool installed = status.LoaderPresent && status.LoaderMatches;
-        _gameLaunchButton.IsEnabled = status.GameDetected && !running;
-        _gameInstallButton.IsEnabled = status.GameDetected && !installed;
-        _gameModeButton.IsEnabled = installed;
-        _gameModeButton.Content = status.ProbeMode ? "Probe only" : "Loading on";
-        _gameRemoveButton.IsEnabled = status.LoaderPresent || status.ConfigPresent;
-        _gameSafeModeButton.IsEnabled = installed;
-        _gameSafeModeButton.Content = config.SafeMode ? "Safe mode: on" : "Safe mode: off";
-        _gameOrderButton.IsEnabled = status.GameDetected;
-        _gameBuildButton.IsEnabled = status.GameDetected;
-    }
-
-    private async Task LabelGameBuildAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        GameFingerprint? fingerprint = _viewModel.GameFingerprint(path);
-        if (fingerprint is null)
-        {
-            await Dialogs.Info(this, "Game build", "The game executable could not be identified yet.");
-            return;
-        }
-
-        GameBuildRecord? existing = _viewModel.GameBuild(path);
-        string? label = await Dialogs.Prompt(
-            this,
-            "Label game build",
-            $"Version name for {fingerprint.Executable} ({fingerprint.HashPrefix}):",
-            existing?.Label ?? "");
-        if (string.IsNullOrWhiteSpace(label))
-        {
-            return;
-        }
-
-        _viewModel.LabelGameBuild(path, label.Trim());
-        RefreshGameIntegration();
-    }
-
-    private async Task LaunchGameAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        GameDetection detection = _viewModel.DetectGame(path);
-        if (!detection.IsGameFolder)
-        {
-            await Dialogs.Info(this, "Game integration", detection.Message);
-            return;
-        }
-
-        if (_viewModel.GameRunning(path))
-        {
-            await Dialogs.Info(this, "Game integration", "Darner is already running.");
-            return;
-        }
-
-        bool confirmed = await Dialogs.Confirm(
-            this,
-            "Launch Darner",
-            $"Start {Path.GetFileName(detection.LauncherPath ?? "darner.exe")} from\n{path}?\n\n"
-            + "This starts the game process, not a mod. The manager never launches it automatically.",
-            confirmText: "Launch");
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            GameLaunchResult result = await Task.Run(() => _viewModel.LaunchGame(path));
-            RefreshGameIntegration();
-            await Dialogs.Info(this, "Game started",
-                $"{Path.GetFileName(result.Executable)} started (process {result.ProcessId}).");
-        }
-        catch (Exception exception) when (
-            exception is PackageException or IOException or UnauthorizedAccessException
-                or InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            await Dialogs.Info(this, "Could not launch the game", exception.Message);
-        }
-    }
-
-    private async Task InstallGameLoaderAsync()
-    {        string path = Settings.TargetPath.Trim();
-        GamePreflightReport report = _viewModel.GamePreflight(path);
-        if (!report.Status.GameDetected)
-        {
-            await Dialogs.Info(this, "Game integration", report.Message);
-            return;
-        }
-
-        if (!report.Ready)
-        {
-            await Dialogs.Info(this, "Game integration blocked", report.Message);
-            return;
-        }
-
-        bool confirmed = await Dialogs.Confirm(this, "Install VIMM loader",
-            $"Write the VIMM loader as {report.Status.HostName} into\n{path}?\n\n"
-            + $"{report.Plugins.Count} .asi file(s) found. It starts in probe mode: it lists them and runs none. "
-            + "No game data is changed.",
-            "Install");
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            AsiLoaderInstallResult result = await Task.Run(() =>
-                _viewModel.InstallGameLoader(path, AsiLoadMode.Probe));
-            RefreshGameIntegration();
-            await Dialogs.Info(this, "Loader installed",
-                $"{result.HostName} · SHA-256 {result.LoaderSha256[..16]}…\n\n"
-                + "Start Darner once, then use View log. Probe mode runs no .asi file.");
-        }
-        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
-        {
-            await Dialogs.Info(this, "Could not install loader", exception.Message);
-        }
-    }
-
-    private async Task ToggleGameSafeModeAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        GamePreflightReport report = _viewModel.GamePreflight(path);
-        if (!report.Status.LoaderPresent || !report.Status.LoaderMatches)
-        {
-            await Dialogs.Info(this, "Game integration", "Install the loader first.");
-            return;
-        }
-
-        bool enable = !report.Config.SafeMode;
-        bool confirmed = await Dialogs.Confirm(
-            this,
-            enable ? "Enable safe mode" : "Disable safe mode",
-            enable
-                ? "Skip every .asi on the next run? The loader stays installed and only logs them."
-                : "Load .asi files again on the next run?",
-            enable ? "Enable" : "Disable");
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            await Task.Run(() => _viewModel.SaveGameLoaderConfig(path, enable, report.Config.DelayMs));
-            RefreshGameIntegration();
-        }
-        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
-        {
-            await Dialogs.Info(this, "Could not save loader config", exception.Message);
-        }
-    }
-
-    private async Task EditGameLoadOrderAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        GamePreflightReport report = _viewModel.GamePreflight(path);
-        if (!report.Status.GameDetected)
-        {
-            await Dialogs.Info(this, "Game integration", report.Message);
-            return;
-        }
-
-        IReadOnlyList<string> current = _viewModel.GameLoadOrder(path);
-        string? text = await Dialogs.PromptMultiline(
-            this,
-            "ASI load order",
-            "One .asi file name per line. Listed files load first, in this order; "
-            + "everything else follows alphabetically. Comments start with #.",
-            string.Join(Environment.NewLine, current));
-        if (text is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await Task.Run(() => _viewModel.SaveGameLoadOrder(path, text.Split('\n')));
-            RefreshGameIntegration();
-        }
-        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
-        {
-            await Dialogs.Info(this, "Could not save load order", exception.Message);
-        }
-    }
-
-    private async Task ShowGameSessions()
-    {
-        string path = Settings.TargetPath.Trim();
-        IReadOnlyList<GameSessionRecord> sessions = _viewModel.GameSessions(path);
-        if (sessions.Count == 0)
-        {
-            await Dialogs.Info(this, "Loader sessions",
-                "No loader changes recorded for this folder yet.");
-            return;
-        }
-
-        string body = string.Join(Environment.NewLine, sessions.Take(20).Select(record =>
-            $"{record.At} · {record.Mode} · {record.Detail}"
-            + (record.GameExecutable.Length == 0 ? "" : $" · {record.GameExecutable}")));
-        await Dialogs.Info(this, "Loader sessions", body);
-    }
-
-    private async Task ToggleGameLoaderModeAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        AsiLoaderStatus status = _viewModel.GameLoaderStatus(path);
-        bool enable = status.ProbeMode;
-        if (!status.LoaderPresent)
-        {
-            await Dialogs.Info(this, "Game integration", "Install the loader first.");
-            return;
-        }
-
-        bool confirmed = await Dialogs.Confirm(this,
-            enable ? "Enable .asi loading" : "Probe only",
-            enable
-                ? "Load every .asi in this folder the next time Darner starts?\n\n"
-                  + "Each .asi is native code and runs inside Darner. Offline use only."
-                : "Stop loading .asi files? The loader stays installed and only lists them.",
-            enable ? "Enable" : "Probe only");
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            await Task.Run(() => _viewModel.SetGameLoaderMode(path,
-                enable ? AsiLoadMode.Load : AsiLoadMode.Probe));
-            RefreshGameIntegration();
-        }
-        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
-        {
-            await Dialogs.Info(this, "Could not change loader mode", exception.Message);
-        }
-    }
-
-    private async Task RemoveGameLoaderAsync()
-    {
-        string path = Settings.TargetPath.Trim();
-        bool confirmed = await Dialogs.Confirm(this, "Remove VIMM loader",
-            "Remove winmm.dll and the loader config?\n\n"
-            + "The VIMM folder (log and app data), .asi files and everything else are kept.",
-            "Remove", true);
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            AsiLoaderRemoveResult result = await Task.Run(() => _viewModel.RemoveGameLoader(path));
-            RefreshGameIntegration();
-            string kept = result.Kept.Count == 0
-                ? ""
-                : "\n\nKept (not written by this app):\n" + string.Join("\n", result.Kept);
-            await Dialogs.Info(this, "Loader removed",
-                $"{result.HostName} {(result.LoaderRemoved ? "removed" : "not present")}." + kept);
-        }
-        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
-        {
-            await Dialogs.Info(this, "Could not remove loader", exception.Message);
-        }
-    }
-
-    private async Task ShowGameLoaderLogAsync()
-    {
-        string tail = _viewModel.GameLoaderLog(Settings.TargetPath.Trim(), 60);
-        if (tail.Length == 0)
-        {
-            await Dialogs.Info(this, "VIMM loader log",
-                "No run yet. Start Darner once with the loader installed, then open this again.");
-            return;
-        }
-
-        await Dialogs.Info(this, "VIMM loader log", tail);
     }
 
     private static string FormatBytes(long bytes)

@@ -121,6 +121,10 @@ public partial class MainWindow
             RefreshAll();
             RefreshHistory();
             await Dialogs.Info(this, outcome.Success ? "Undone" : "Undo failed", outcome.Message);
+            if (outcome.Success)
+            {
+                Notify("Last action undone.", "good");
+            }
         }
         catch (Exception exception)
         {

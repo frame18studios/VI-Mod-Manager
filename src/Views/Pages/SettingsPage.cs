@@ -118,7 +118,6 @@ public partial class MainWindow
 
         _settingsTabBody.Content = content;
         RefreshSettings();
-        Dispatcher.UIThread.Post(ApplyFontScale, Avalonia.Threading.DispatcherPriority.Render);
     }
 
     // ============================================================ appearance
@@ -425,7 +424,8 @@ public partial class MainWindow
 
         var (queueCard, queueBody) = SectionCard("Keyboard");
         queueBody.Children.Add(Ui.Muted(
-            "Ctrl+K jump · Ctrl+F search · Ctrl+D or F5 deploy · Ctrl+1…0 pages · Ctrl+Z undo", true, 11.5));
+            "Ctrl+K command palette · Ctrl+F search · Ctrl+D deploy enabled · F5 refresh · Ctrl+1…8 pages · Ctrl+Z undo · F1 shortcuts",
+            true, 11.5));
         root.Children.Add(queueCard);
 
         return root;
@@ -1135,7 +1135,7 @@ public partial class MainWindow
             if (_startPageCombo is not null)
             {
                 _startPageCombo.SelectedItem = StartPageChoices.FirstOrDefault(choice =>
-                    string.Equals(choice, settings.StartPage, StringComparison.OrdinalIgnoreCase)) ?? "Overview";
+                    string.Equals(choice, settings.StartPage, StringComparison.OrdinalIgnoreCase)) ?? "Home";
             }
 
             if (_downloadLimit is not null)
@@ -1290,7 +1290,7 @@ public partial class MainWindow
         RefreshColorTokens(settings);
         RefreshPresetCards(settings);
         Ui.SetSwatch(_colorPreview, GetColor(settings, _selectedColorKey));
-        if (_pages.ContainsKey(0))
+        if (_pages.ContainsKey(Pages.Home))
         {
             RefreshOverview();
         }
@@ -1301,7 +1301,7 @@ public partial class MainWindow
         _services.Settings.Save();
         ThemeManager.Apply(_services.Settings.Current);
         RefreshSettings();
-        if (_pages.ContainsKey(0))
+        if (_pages.ContainsKey(Pages.Home))
         {
             RefreshOverview();
         }
@@ -1323,7 +1323,6 @@ public partial class MainWindow
         _services.Settings.Save();
         ApplyDensity();
         RefreshSettings();
-        Dispatcher.UIThread.Post(ApplyFontScale, Avalonia.Threading.DispatcherPriority.Render);
     }
 
     private void ApplyPreset(ThemePresetInfo preset)
@@ -1334,7 +1333,7 @@ public partial class MainWindow
         ThemeManager.Apply(settings);
         _selectedColorKey = "accent";
         RefreshSettings();
-        if (_pages.ContainsKey(0))
+        if (_pages.ContainsKey(Pages.Home))
         {
             RefreshOverview();
         }
@@ -1356,8 +1355,7 @@ public partial class MainWindow
         ApplyDensity();
         _selectedColorKey = "accent";
         RefreshSettings();
-        ApplyFontScale();
-        if (_pages.ContainsKey(0))
+        if (_pages.ContainsKey(Pages.Home))
         {
             RefreshOverview();
         }
@@ -1382,7 +1380,6 @@ public partial class MainWindow
         ApplyDensity();
         _selectedColorKey = "accent";
         RefreshSettings();
-        ApplyFontScale();
         RefreshAll();
     }
 
@@ -1399,7 +1396,6 @@ public partial class MainWindow
         _fontSizeLabel.Text = $"{size} px";
         _services.Settings.Save();
         ThemeManager.Apply(settings);
-        ApplyFontScale();
     }
 
     private static string GetColor(AppSettings settings, string key) => key switch

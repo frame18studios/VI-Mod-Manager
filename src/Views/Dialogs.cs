@@ -353,9 +353,9 @@ public static class Dialogs
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false,
             Background = Ui.Brush("BgBrush"),
-            FontSize = 13,
             Content = card,
         };
+        Ui.BindFontToken(dialog, 13);
 
         dialog.KeyDown += (_, args) =>
         {
@@ -376,9 +376,8 @@ public static class Dialogs
             Text = message,
             TextWrapping = TextWrapping.Wrap,
             Foreground = Ui.Brush("TextBrush"),
-            FontSize = 13,
-            LineHeight = 21,
         };
+        Ui.BindTextTokens(text, 13);
 
         return new ScrollViewer
         {

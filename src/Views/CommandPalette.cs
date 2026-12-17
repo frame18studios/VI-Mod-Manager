@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -14,7 +15,7 @@ namespace ViModManager.Views;
 /// <summary>Modal quick-switcher over pages and packages (Ctrl+K).</summary>
 public partial class MainWindow
 {
-    private sealed record PaletteItem(string Title, string Subtitle, string Icon, Action Invoke);
+    private sealed record PaletteItem(string Title, string Subtitle, string Icon, Func<Task> Invoke);
 
     private bool _paletteOpen;
 
@@ -32,11 +33,16 @@ public partial class MainWindow
             for (int index = 0; index < Sections.Length; index++)
             {
                 int target = index;
+                int position = Array.IndexOf(NavOrder, index) + 1;
                 items.Add(new PaletteItem(
                     Sections[index].Title,
-                    Sections[index].Group + " · " + Sections[index].Subtitle,
+                    $"{Sections[index].Group} · {Sections[index].Subtitle} · Ctrl+{position}",
                     Sections[index].Icon,
-                    () => Go(target)));
+                    () =>
+                    {
+                        Go(target);
+                        return Task.CompletedTask;
+                    }));
             }
 
             foreach (var mod in _viewModel.Mods)
@@ -44,61 +50,79 @@ public partial class MainWindow
                 var captured = mod;
                 items.Add(new PaletteItem(
                     mod.Name,
-                    $"Package · {mod.Kind} · {(mod.Enabled ? "Enabled" : "Disabled")} · {(mod.Installed ? "Deployed" : "Not deployed")}",
+                    $"Mod · {mod.Kind} · {(mod.Enabled ? "Enabled" : "Disabled")} · {(mod.Installed ? "Deployed" : "Not deployed")}",
                     Icons.Library,
-                    () => SelectMod(captured.Id)));
+                    () =>
+                    {
+                        SelectMod(captured.Id);
+                        return Task.CompletedTask;
+                    }));
             }
 
-            items.Add(new PaletteItem("Add mods", "Import files, fetch a link, or build a package", Icons.Import,
-                () => _ = ShowAddModsAsync()));
+            items.Add(new PaletteItem("Add mods", "Import files, fetch a link, or build a mod", Icons.Import,
+                ShowAddModsAsync));
             items.Add(new PaletteItem("Import folder", "Pack an unpacked folder", Icons.Import,
-                () => _ = ImportFolderAsync()));
-            items.Add(new PaletteItem("Deploy all enabled", "Copy every enabled package into the target", Icons.Deploy,
-                () => _ = LoadAllAsync()));
+                ImportFolderAsync));
+            items.Add(new PaletteItem("Deploy all enabled", "Copy every enabled mod into the target (Ctrl+D)", Icons.Deploy,
+                LoadAllAsync));
             items.Add(new PaletteItem("Unload all", "Restore every backed-up file", Icons.Warning,
-                () => _ = UnloadAllAsync()));
+                UnloadAllAsync));
             if (_viewModel.UndoLabel is { } undoLabel)
             {
-                items.Add(new PaletteItem("Undo last action", undoLabel, Icons.Shield,
-                    () => _ = UndoLastAsync()));
+                items.Add(new PaletteItem("Undo last action", undoLabel + " (Ctrl+Z)", Icons.Shield,
+                    UndoLastAsync));
             }
             items.Add(new PaletteItem("Scan conflicts", "Find shared destinations in the load order", Icons.Warning,
-                () => _ = ShowConflictsAsync()));
+                ShowConflictsAsync));
             if (_viewModel.Get(_selectedModId) is { } selectedMod)
             {
                 items.Add(new PaletteItem("Resolve dependencies",
                     $"Show the deploy order and missing requirements for {selectedMod.Name}", Icons.Shield,
-                    () => _ = ResolveDependenciesAsync(selectedMod)));
+                    () => ResolveDependenciesAsync(selectedMod)));
                 if (selectedMod.SourceUrl.Length > 0)
                 {
                     items.Add(new PaletteItem("Check for update",
                         $"Read the saved source page for {selectedMod.Name} (no download)", Icons.Shield,
-                        () => _ = CheckModUpdateAsync(selectedMod)));
+                        () => CheckModUpdateAsync(selectedMod)));
                     items.Add(new PaletteItem("Update from source",
                         $"Download and replace {selectedMod.Name} after confirmation", Icons.Import,
-                        () => _ = UpdateModAsync(selectedMod)));
+                        () => UpdateModAsync(selectedMod)));
                 }
 
-                items.Add(new PaletteItem("Replace package from file",
+                items.Add(new PaletteItem("Replace mod from file",
                     $"Update {selectedMod.Name}, keeping its place and settings", Icons.Import,
-                    () => _ = ReplaceSelectedAsync()));
+                    ReplaceSelectedAsync));
             }
 
             if (_viewModel.Get(_selectedModId) is { Installed: true } deployed)
             {
                 items.Add(new PaletteItem("Check deployed files",
                     $"Verify {deployed.Name} against its package", Icons.Shield,
-                    () => _ = AuditSelectedAsync()));
+                    AuditSelectedAsync));
                 items.Add(new PaletteItem("Repair deployed files",
                     $"Re-extract missing or changed files for {deployed.Name}", Icons.Deploy,
-                    () => _ = RepairSelectedAsync()));
+                    RepairSelectedAsync));
             }
             items.Add(new PaletteItem("Toggle density", "Compact or comfortable spacing", Icons.Customization,
-                ToggleDensity));
+                () =>
+                {
+                    ToggleDensity();
+                    return Task.CompletedTask;
+                }));
             items.Add(new PaletteItem("Target folder", "Set or inspect the mod deployment folder", Icons.FolderOpen,
-                () => Go(4)));
+                () =>
+                {
+                    Go(Pages.Target);
+                    return Task.CompletedTask;
+                }));
             items.Add(new PaletteItem("Appearance", "Theme, colour, corner style, density", Icons.Palette,
-                () => Go(6)));
+                () =>
+                {
+                    Go(Pages.Settings);
+                    return Task.CompletedTask;
+                }));
+            items.Add(new PaletteItem("Keyboard shortcuts", "F1 opens the full list", Icons.Info,
+                ShowShortcutSheetAsync));
 
             var dialog = new Window
             {
@@ -115,11 +139,14 @@ public partial class MainWindow
 
             var query = new TextBox
             {
-                Watermark = "Type a page, package or action…",
-                FontSize = 14,
+                Watermark = "Type a page, mod or action…",
                 MinHeight = 44,
                 Margin = new Thickness(0, 0, 0, 10),
             };
+            Ui.BindFontToken(query, 14);
+            AutomationProperties.SetName(query, "Search pages, mods and actions");
+            AutomationProperties.SetHelpText(query,
+                "Type to filter. Up and Down move, Enter opens, Escape closes.");
 
             var list = Ui.VStack(3);
             var scroller = new ScrollViewer
@@ -195,7 +222,7 @@ public partial class MainWindow
                         }
 
                         dialog.Close();
-                        captured.Invoke();
+                        Ui.RunGuarded(this, captured.Title, captured.Invoke);
                     };
 
                     list.Children.Add(row);
@@ -233,7 +260,7 @@ public partial class MainWindow
 
                 var item = rows[Math.Clamp(selected, 0, rows.Count - 1)].Item;
                 dialog.Close();
-                item.Invoke();
+                Ui.RunGuarded(this, item.Title, item.Invoke);
             }
 
             query.TextChanged += (_, _) => Rebuild();

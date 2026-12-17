@@ -63,8 +63,8 @@ public partial class MainWindow
 
         var (recoveryCard, recoveryBody) = SectionCard("Recovery");
         var recoveryRow = new WrapPanel();
-        recoveryRow.Children.Add(Spaced(Ui.Btn("Recycle bin →", () => Go(9), "link")));
-        recoveryRow.Children.Add(Spaced(Ui.Btn("Activity log →", () => Go(5), "link")));
+        recoveryRow.Children.Add(Spaced(Ui.Btn("Recycle bin →", () => GoTab(Pages.Activity, Tabs.ActivityTrash), "link")));
+        recoveryRow.Children.Add(Spaced(Ui.Btn("Activity log →", () => GoTab(Pages.Activity, Tabs.ActivityHistory), "link")));
         recoveryBody.Children.Add(recoveryRow);
         root.Children.Add(recoveryCard);
 
@@ -87,7 +87,7 @@ public partial class MainWindow
 
         // A hidden page keeps its old numbers until it is opened again, so an operation on another
         // page never starts a full hash pass in the background.
-        if (_healthDirty && !_healthScanning && _pageIndex == 8)
+        if (_healthDirty && !_healthScanning && IsActiveTab(Pages.Home, Tabs.HomeHealth))
         {
             _ = RescanHealthAsync();
         }
@@ -211,17 +211,17 @@ public partial class MainWindow
         }
         else if (_viewModel.RecoveryWarning is { } recovery)
         {
-            issues.Add(new HealthIssue("Interrupted operation: " + recovery, "History →", () => Go(5), true));
+            issues.Add(new HealthIssue("Interrupted operation: " + recovery, "History →", () => GoTab(Pages.Activity, Tabs.ActivityHistory), true));
         }
 
         string target = Settings.TargetPath.Trim();
         if (target.Length == 0)
         {
-            issues.Add(new HealthIssue("No target folder is set.", "Set folder →", () => Go(4), true));
+            issues.Add(new HealthIssue("No target folder is set.", "Set folder →", () => Go(Pages.Target), true));
         }
         else if (!Directory.Exists(target))
         {
-            issues.Add(new HealthIssue("The target folder is missing.", "Fix →", () => Go(4), true));
+            issues.Add(new HealthIssue("The target folder is missing.", "Fix →", () => Go(Pages.Target), true));
         }
 
         if (driftedFiles > 0)
@@ -235,7 +235,7 @@ public partial class MainWindow
 
         if (missingArchives > 0)
         {
-            issues.Add(new HealthIssue($"{missingArchives} package archive(s) are missing.", "Library →", () => Go(1), true));
+            issues.Add(new HealthIssue($"{missingArchives} package archive(s) are missing.", "Library →", () => Go(Pages.Library), true));
         }
 
         int deployedDisabled = mods.Count(mod => mod.Installed && !mod.Enabled);
@@ -244,7 +244,7 @@ public partial class MainWindow
             issues.Add(new HealthIssue(
                 $"{deployedDisabled} deployed package(s) are disabled.",
                 "Library →",
-                () => Go(1),
+                () => Go(Pages.Library),
                 false));
         }
 
@@ -263,7 +263,7 @@ public partial class MainWindow
             issues.Add(new HealthIssue(
                 $"{_healthRequirementWarnings} dependency warning(s) across enabled packages.",
                 "Library →",
-                () => Go(1),
+                () => Go(Pages.Library),
                 false));
         }
 
@@ -282,7 +282,7 @@ public partial class MainWindow
                             "Low disk space on the target volume: "
                             + PackageFetcher.FormatBytes(drive.AvailableFreeSpace) + " free.",
                             "Target →",
-                            () => Go(4),
+                            () => Go(Pages.Target),
                             true));
                     }
                 }
@@ -295,7 +295,7 @@ public partial class MainWindow
 
         if (overlaps > 0)
         {
-            issues.Add(new HealthIssue($"{overlaps} path overlap(s) in the load order.", "Load order →", () => Go(2), false));
+            issues.Add(new HealthIssue($"{overlaps} path overlap(s) in the load order.", "Load order →", () => Go(Pages.LoadOrder), false));
         }
 
         int duplicates = mods
@@ -305,7 +305,7 @@ public partial class MainWindow
             .Sum(group => group.Count() - 1);
         if (duplicates > 0)
         {
-            issues.Add(new HealthIssue($"{duplicates} duplicate package(s) in the library.", "Library →", () => Go(1), false));
+            issues.Add(new HealthIssue($"{duplicates} duplicate package(s) in the library.", "Library →", () => Go(Pages.Library), false));
         }
 
         if (trash.Count > 0)
@@ -314,7 +314,7 @@ public partial class MainWindow
             issues.Add(new HealthIssue(
                 $"{trash.Count} item(s) in the recycle bin ({PackageFetcher.FormatBytes(bytes)}).",
                 "Open bin →",
-                () => Go(9),
+                () => GoTab(Pages.Activity, Tabs.ActivityTrash),
                 false));
         }
 
@@ -357,7 +357,7 @@ public partial class MainWindow
         {
             await Dialogs.Info(this, "No target folder",
                 "Set an existing target folder before repairing deployed files.");
-            Go(4);
+            Go(Pages.Target);
             return;
         }
 
@@ -428,7 +428,7 @@ public partial class MainWindow
         {
             await Dialogs.Info(this, "No target folder",
                 "Set an existing target folder before auditing deployed files.");
-            Go(4);
+            Go(Pages.Target);
             return;
         }
 

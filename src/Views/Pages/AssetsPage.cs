@@ -404,7 +404,7 @@ public partial class MainWindow
 
             RefreshAll();
             _selectedModId = record.Id;
-            Go(1);
+            GoTab(Pages.Library, Tabs.LibraryMods);
         }
         catch (Exception exception)
         {

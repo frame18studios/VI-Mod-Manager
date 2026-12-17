@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -21,19 +22,33 @@ public partial class MainWindow
 
     private Control BuildLibraryPage()
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("2*,3*") };
+        double listWidth = Math.Clamp(Settings.LibraryListWidth,
+            AppSettings.MinLibraryListWidth, AppSettings.MaxLibraryListWidth);
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions(
+                $"{listWidth.ToString(CultureInfo.InvariantCulture)},6,*"),
+        };
 
         var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto") };
         var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        headerRow.Children.Add(Ui.H2("Packages"));
-        _libraryCount = Ui.Kicker("0 packages");
+        headerRow.Children.Add(Ui.H2("Mods"));
+        _libraryCount = Ui.Kicker("0 mods");
         _libraryCount.HorizontalAlignment = HorizontalAlignment.Right;
         _libraryCount.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(_libraryCount, 1);
         headerRow.Children.Add(_libraryCount);
         leftGrid.Children.Add(headerRow);
 
-        _search = Ui.Search("Filter by name, author or type…", _ => RefreshLibrary());
+        _kindFilter = Settings.LibraryKindFilter;
+        _statusFilterValue = Settings.LibraryStatusFilter;
+        _sortOrder = Settings.LibrarySort;
+
+        _search = Ui.Search("Filter by name, author or type…", value =>
+        {
+            Settings.LibrarySearch = value;
+            RefreshLibrary();
+        });
         _search.Margin = new Thickness(0, 12, 0, 0);
         Grid.SetRow(_search, 1);
         leftGrid.Children.Add(_search);
@@ -43,14 +58,28 @@ public partial class MainWindow
             ColumnDefinitions = new ColumnDefinitions("*,*,*"),
             Margin = new Thickness(0, 10, 0, 0),
         };
-        _typeFilter = Ui.Drop(ModClassifier.AllKinds, "All", value => { _kindFilter = value; RefreshLibrary(); });
-        _statusFilter = Ui.Drop(new[] { "All", "Enabled", "Disabled", "Deployed", "Not deployed" }, "All",
-            value => { _statusFilterValue = value; RefreshLibrary(); });
+        _typeFilter = Ui.Drop(ModClassifier.AllKinds, _kindFilter, value =>
+        {
+            _kindFilter = value;
+            Settings.LibraryKindFilter = value;
+            _services.Settings.Save();
+            RefreshLibrary();
+        }, "Filter by kind");
+        _statusFilter = Ui.Drop(new[] { "All", "Enabled", "Disabled", "Deployed", "Not deployed" },
+            _statusFilterValue, value =>
+        {
+            _statusFilterValue = value;
+            Settings.LibraryStatusFilter = value;
+            _services.Settings.Save();
+            RefreshLibrary();
+        }, "Filter by status");
         var sort = Ui.Drop(new[] { SortByOrder, "Name", "Size" }, _sortOrder, value =>
         {
             _sortOrder = value;
+            Settings.LibrarySort = value;
+            _services.Settings.Save();
             RefreshLibrary();
-        });
+        }, "Sort the mod list");
         _typeFilter.Margin = new Thickness(0, 0, 4, 0);
         _statusFilter.Margin = new Thickness(4, 0, 4, 0);
         sort.Margin = new Thickness(4, 0, 0, 0);
@@ -91,16 +120,44 @@ public partial class MainWindow
         Grid.SetColumn(left, 0);
         grid.Children.Add(left);
 
+        var splitter = new GridSplitter
+        {
+            ResizeDirection = GridResizeDirection.Columns,
+            ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+            Background = Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Cursor = new Cursor(StandardCursorType.SizeWestEast),
+        };
+        AutomationProperties.SetName(splitter, "Resize the mod list");
+        AutomationProperties.SetHelpText(splitter,
+            "Drag left or right, or use the arrow keys, to resize the list. The width is remembered.");
+        Grid.SetColumn(splitter, 1);
+        grid.Children.Add(splitter);
+        splitter.DragCompleted += (_, _) =>
+        {
+            Settings.LibraryListWidth = Math.Clamp(
+                left.Bounds.Width, AppSettings.MinLibraryListWidth, AppSettings.MaxLibraryListWidth);
+            _services.Settings.Save();
+        };
+
         _detailPanel = Ui.VStack(16);
         var right = new ScrollViewer
         {
             Content = _detailPanel,
-            Margin = new Thickness(18, 0, 0, 0),
+            Margin = new Thickness(12, 0, 0, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(0, 0, 6, 20),
         };
-        Grid.SetColumn(right, 1);
+        Grid.SetColumn(right, 2);
         grid.Children.Add(right);
+
+        // Restoring the saved query triggers one refresh now that every control exists.
+        if (Settings.LibrarySearch.Length > 0)
+        {
+            _search.Text = Settings.LibrarySearch;
+        }
+
         return grid;
     }
 

@@ -75,7 +75,7 @@ public partial class MainWindow
             {
                 chosen = () =>
                 {
-                    Go(7);
+                    GoTab(Pages.Library, Tabs.LibraryFiles);
                     return Task.CompletedTask;
                 };
                 dialog.Close();
@@ -277,9 +277,9 @@ public partial class MainWindow
         {
             TextWrapping = TextWrapping.Wrap,
             Foreground = Ui.Brush("DangerBrush"),
-            FontSize = 12,
             IsVisible = false,
         };
+        Ui.BindTextTokens(error, 12);
         body.Children.Add(error);
 
         var queue = new List<FetchedPackage>();
@@ -683,9 +683,9 @@ public partial class MainWindow
         {
             TextWrapping = TextWrapping.Wrap,
             Foreground = Ui.Brush("DangerBrush"),
-            FontSize = 12,
             IsVisible = false,
         };
+        Ui.BindTextTokens(error, 12);
         body.Children.Add(error);
 
         var status = Ui.Muted("", true, 11.5);
@@ -1098,7 +1098,7 @@ public partial class MainWindow
         }
 
         _selectedModId = imported.Id;
-        Go(1);
+        Go(Pages.Library);
         RefreshAll();
     }
 
@@ -1136,7 +1136,7 @@ public partial class MainWindow
             BorderThickness = new Thickness(1),
         };
 
-        return new Window
+        var dialog = new Window
         {
             Title = title,
             Width = width,
@@ -1146,9 +1146,10 @@ public partial class MainWindow
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false,
             Background = Ui.Brush("BgBrush"),
-            FontSize = 13,
             Content = card,
         };
+        Ui.BindFontToken(dialog, 13);
+        return dialog;
     }
 
     private void RememberLink(string link)

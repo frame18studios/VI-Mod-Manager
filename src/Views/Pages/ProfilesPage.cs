@@ -20,21 +20,13 @@ public partial class MainWindow
         var root = Ui.VStack(18);
 
         var (card, body) = SectionCard("Create snapshot");
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _profileName = Ui.Field("Profile name (e.g. Default, Minimal, Testing)");
         row.Children.Add(_profileName);
         var save = Ui.BusyBtn("Save profile", SaveProfileAsync, "primary");
-        save.Margin = new Thickness(10, 0, 6, 0);
+        save.Margin = new Thickness(10, 0, 0, 0);
         Grid.SetColumn(save, 1);
         row.Children.Add(save);
-        var import = Ui.BusyBtn("Import .vmmpack", ImportModpackAsync, "soft");
-        Grid.SetColumn(import, 2);
-        row.Children.Add(import);
-        var offline = Ui.BusyBtn("Offline collection", ImportOfflineCollectionAsync, "ghost",
-            "Match a .vmmpack against package zips you already have");
-        offline.Margin = new Thickness(8, 0, 0, 0);
-        Grid.SetColumn(offline, 3);
-        row.Children.Add(offline);
         body.Children.Add(row);
         body.Children.Add(Ui.Muted(
             "Modpacks share load order, variables and saved download links only — no package files or game assets.",
@@ -109,8 +101,83 @@ public partial class MainWindow
 
     private void RefreshSidebarProfile()
     {
-        var profile = _viewModel.Profiles().FirstOrDefault();
-        _sideProfile.Text = profile is null ? "No profile saved" : $"Latest profile: {profile.Name}";
+        // The sidebar state card is owned by the shell; profile changes just ask it to re-read.
+        RefreshShellState();
+    }
+
+    // ------------------------------------------------------------ collections
+    private StackPanel _collectionsPanel = null!;
+
+    private Control BuildCollectionsTab()
+    {
+        var root = Ui.VStack(18);
+
+        var (importCard, importBody) = SectionCard("Offline collections",
+            "A .vmmpack setup plus the package zips you already have");
+        importBody.Children.Add(Ui.Muted(
+            "Collections never download anything. Importing matches the collection against a folder "
+            + "of package zips, verifies hashes where the collection pins them, then applies its load order "
+            + "and settings. Importing a modpack alone applies saved settings to packages already in your library.",
+            true, 11.5));
+        var importRow = new WrapPanel();
+        importRow.Children.Add(Spaced(Ui.BusyBtn("Import collection…", ImportOfflineCollectionAsync, "primary chip",
+            "Choose a .vmmpack and the folder holding its package zips")));
+        importRow.Children.Add(Spaced(Ui.BusyBtn("Import modpack…", ImportModpackAsync, "soft chip",
+            "Apply a .vmmpack to packages already in the library")));
+        importBody.Children.Add(importRow);
+        root.Children.Add(importCard);
+
+        var (exportCard, exportBody) = SectionCard("Export a profile as a collection",
+            "Shares load order, variables and saved links only");
+        _collectionsPanel = Ui.VStack(6);
+        exportBody.Children.Add(_collectionsPanel);
+        root.Children.Add(exportCard);
+
+        return PageScroller(root);
+    }
+
+    private void RefreshCollections()
+    {
+        if (_collectionsPanel is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_collectionsPanel);
+        var profiles = _viewModel.Profiles();
+        if (profiles.Count == 0)
+        {
+            _collectionsPanel.Children.Add(Ui.Muted(
+                "No profiles yet. Save one on the Profiles tab, then export it here.", true, 11.5));
+            return;
+        }
+
+        foreach (ModProfile profile in profiles.Take(20))
+        {
+            ModProfile captured = profile;
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var info = Ui.VStack(2);
+            info.Children.Add(Ui.Text(profile.Name, null, false, 13, FontWeight.SemiBold));
+            info.Children.Add(Ui.Muted(
+                $"{profile.CreatedAt} · {profile.Enabled.Count} mod(s) · "
+                + $"{profile.Config.Sum(entry => entry.Value.Count)} value(s)",
+                false, 11));
+            row.Children.Add(info);
+
+            var export = Ui.BusyBtn("Export…", () => ExportModpackAsync(captured), "soft chip",
+                "Write this profile as a .vmmpack file");
+            export.Margin = new Thickness(10, 0, 0, 0);
+            export.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(export, 1);
+            row.Children.Add(export);
+
+            _collectionsPanel.Children.Add(Ui.Panel(row, "tight"));
+        }
+
+        if (profiles.Count > 20)
+        {
+            _collectionsPanel.Children.Add(Ui.Muted($"+{profiles.Count - 20} more profile(s).", true, 11));
+        }
     }
 
     private async Task ExportModpackAsync(ModProfile profile)

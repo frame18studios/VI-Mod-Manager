@@ -1,20 +1,39 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 
 namespace ViModManager.Views;
 
-/// <summary>Shared control factory for consistent layout, spacing, and visual hierarchy.</summary>
+/// <summary>Shared control factory for consistent layout, spacing, visual hierarchy and accessibility.</summary>
 internal static class Ui
 {
     public static IBrush Brush(string key) =>
         Application.Current?.Resources[key] is IBrush brush ? brush : Brushes.Transparent;
+
+    // --------------------------------------------------------------- type scale
+    /// <summary>Binds a text block to the live type-scale token for a base (13 px) size.</summary>
+    public static void BindTextTokens(TextBlock block, double baseSize)
+    {
+        block.Bind(TextBlock.FontSizeProperty,
+            new DynamicResourceExtension(ThemeManager.FontSizeKey(baseSize)));
+        block.Bind(TextBlock.LineHeightProperty,
+            new DynamicResourceExtension(ThemeManager.LineHeightKey(baseSize)));
+    }
+
+    /// <summary>Binds any templated control's font size to the live type-scale token.</summary>
+    public static void BindFontToken(TemplatedControl control, double baseSize) =>
+        control.Bind(TemplatedControl.FontSizeProperty,
+            new DynamicResourceExtension(ThemeManager.FontSizeKey(baseSize)));
 
     public static TextBlock Text(string text, string? classes = null, bool wrap = false, double? size = null, FontWeight? weight = null)
     {
@@ -26,7 +45,7 @@ internal static class Ui
         AddClasses(block, classes);
         if (size is double fontSize)
         {
-            block.FontSize = fontSize;
+            BindTextTokens(block, fontSize);
         }
 
         if (weight is FontWeight fontWeight)
@@ -51,6 +70,7 @@ internal static class Ui
 
     public static TextBlock Stat(string text, bool accent = false) => Text(text, accent ? "stat stat-accent" : "stat");
 
+    // ---------------------------------------------------------------- actions
     public static Button Btn(string text, Action click, string? classes = null, string? tip = null, string? iconPath = null)
     {
         var button = new Button { Content = BuildButtonContent(text, iconPath) };
@@ -65,7 +85,7 @@ internal static class Ui
         AutomationProperties.SetName(button, text);
         AutomationProperties.SetHelpText(button, tip ?? text);
 
-        button.Click += (_, _) =>
+        button.Click += async (_, _) =>
         {
             try
             {
@@ -73,8 +93,8 @@ internal static class Ui
             }
             catch (Exception exception)
             {
-                // A synchronous click handler must not take down the window.
-                ViModManager.Core.AppLog.Error($"Button action '{text}' failed.", exception);
+                // A synchronous click handler must never fail silently or take down the window.
+                await ReportErrorAsync(button, text, exception);
             }
         };
 
@@ -109,10 +129,7 @@ internal static class Ui
             }
             catch (Exception exception)
             {
-                if (TopLevel.GetTopLevel(button) is Window owner)
-                {
-                    await Dialogs.Info(owner, "Something went wrong", exception.Message);
-                }
+                await ReportErrorAsync(button, text, exception);
             }
             finally
             {
@@ -121,6 +138,58 @@ internal static class Ui
         };
 
         return button;
+    }
+
+    /// <summary>
+    /// Guards an async action launched from a non-button control (pointer handler, key shortcut,
+    /// palette entry). Exceptions are logged and surfaced instead of becoming unobserved tasks.
+    /// </summary>
+    public static async void RunGuarded(Control source, string description, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            await ReportErrorAsync(source, description, exception);
+        }
+    }
+
+    public static void RunGuarded(Control source, string description, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            _ = ReportErrorAsync(source, description, exception);
+        }
+    }
+
+    private static async Task ReportErrorAsync(Control source, string description, Exception exception)
+    {
+        ViModManager.Core.AppLog.Error($"Action '{description}' failed.", exception);
+        TopLevel? topLevel = TopLevel.GetTopLevel(source);
+        if (topLevel is MainWindow window)
+        {
+            window.NotifyError(description, exception);
+            return;
+        }
+
+        if (topLevel is Window owner)
+        {
+            try
+            {
+                await Dialogs.Info(owner, "Something went wrong",
+                    $"{description} failed.\n\n{exception.Message}");
+            }
+            catch (Exception dialogException)
+            {
+                ViModManager.Core.AppLog.Error("Could not show the error dialog.", dialogException);
+            }
+        }
     }
 
     private static object BuildButtonContent(string text, string? iconPath)
@@ -151,7 +220,7 @@ internal static class Ui
         // Screen-reader name must describe the action, not just the glyph.
         AutomationProperties.SetName(button, tip);
         AutomationProperties.SetHelpText(button, tip);
-        button.Click += (_, _) =>
+        button.Click += async (_, _) =>
         {
             try
             {
@@ -159,13 +228,276 @@ internal static class Ui
             }
             catch (Exception exception)
             {
-                ViModManager.Core.AppLog.Error($"Icon action '{tip}' failed.", exception);
+                await ReportErrorAsync(button, tip, exception);
             }
         };
 
         return button;
     }
 
+    // ----------------------------------------------------------- design system
+    /// <summary>Consistent page title block with a one-line subtitle and optional right-aligned actions.</summary>
+    public static Control PageHeader(string title, string subtitle, Control? actions = null)
+    {
+        var titles = VStack(4);
+        titles.Children.Add(Text(title, "h1", true));
+        titles.Children.Add(Muted(subtitle, true, 12));
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        grid.Children.Add(titles);
+        if (actions is not null)
+        {
+            actions.VerticalAlignment = VerticalAlignment.Center;
+            actions.Margin = new Thickness(16, 0, 0, 0);
+            Grid.SetColumn(actions, 1);
+            grid.Children.Add(actions);
+        }
+
+        return grid;
+    }
+
+    public static Border StatusPill(string text, string tone = "neutral", string? iconPath = null)
+    {
+        var pill = new Border();
+        pill.Classes.Add("status-pill");
+        SetStatusPill(pill, text, tone, iconPath);
+        return pill;
+    }
+
+    public static void SetStatusPill(Border pill, string text, string tone = "neutral", string? iconPath = null)
+    {
+        foreach (string known in new[] { "modded", "attention", "good", "danger" })
+        {
+            pill.Classes.Remove(known);
+        }
+
+        if (!string.IsNullOrEmpty(tone) && tone != "neutral")
+        {
+            pill.Classes.Add(tone);
+        }
+
+        var content = HStack(6);
+        content.VerticalAlignment = VerticalAlignment.Center;
+        if (!string.IsNullOrWhiteSpace(iconPath))
+        {
+            string brushKey = tone switch
+            {
+                "good" => "GoodBrush",
+                "attention" => "WarnBrush",
+                "danger" => "DangerBrush",
+                "modded" => "AccentBrush",
+                _ => "MutedBrush",
+            };
+            content.Children.Add(Icons.Tinted(iconPath, 12, brushKey));
+        }
+
+        content.Children.Add(Text(text, null, false, 10.5, FontWeight.Bold));
+        pill.Child = content;
+        AutomationProperties.SetName(pill, text);
+        AutomationProperties.SetHelpText(pill, text);
+    }
+
+    public static Border Banner(string tone, string title, string text, Control? action = null)
+    {
+        string normalized = tone is "good" or "warn" or "danger" or "info" ? tone : "info";
+        string iconPath = normalized switch
+        {
+            "good" => Icons.Check,
+            "warn" or "danger" => Icons.Warning,
+            _ => Icons.Info,
+        };
+        string brushKey = normalized switch
+        {
+            "good" => "GoodBrush",
+            "warn" => "WarnBrush",
+            "danger" => "DangerBrush",
+            _ => "AccentBrush",
+        };
+
+        var body = VStack(2);
+        body.Children.Add(Text(title, "banner-title", true));
+        body.Children.Add(Text(text, "banner-text", true));
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var icon = Icons.Tinted(iconPath, 16, brushKey);
+        icon.Margin = new Thickness(0, 2, 11, 0);
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        grid.Children.Add(icon);
+        Grid.SetColumn(body, 1);
+        grid.Children.Add(body);
+        if (action is not null)
+        {
+            action.VerticalAlignment = VerticalAlignment.Center;
+            action.Margin = new Thickness(12, 0, 0, 0);
+            Grid.SetColumn(action, 2);
+            grid.Children.Add(action);
+        }
+
+        var banner = new Border { Child = grid };
+        banner.Classes.Add("banner");
+        banner.Classes.Add($"banner-{normalized}");
+        AutomationProperties.SetName(banner, $"{title}. {text}");
+        return banner;
+    }
+
+    public static Control EmptyState(string iconPath, string title, string detail, params Control[] actions)
+    {
+        var body = VStack(8);
+        body.HorizontalAlignment = HorizontalAlignment.Center;
+        body.Margin = new Thickness(16, 18);
+
+        var icon = Icons.Tinted(iconPath, 24, "MutedBrush");
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        body.Children.Add(icon);
+
+        var heading = H2(title);
+        heading.HorizontalAlignment = HorizontalAlignment.Center;
+        body.Children.Add(heading);
+
+        var text = Muted(detail, true, 12);
+        text.TextAlignment = TextAlignment.Center;
+        text.MaxWidth = 440;
+        text.HorizontalAlignment = HorizontalAlignment.Center;
+        body.Children.Add(text);
+
+        if (actions.Length > 0)
+        {
+            var row = HStack(8);
+            row.HorizontalAlignment = HorizontalAlignment.Center;
+            row.Margin = new Thickness(0, 4, 0, 0);
+            foreach (Control action in actions)
+            {
+                row.Children.Add(action);
+            }
+
+            body.Children.Add(row);
+        }
+
+        return new Border { Child = body, Classes = { "inset" } };
+    }
+
+    public static TabStrip Tabs(IReadOnlyList<string> labels, int selected = 0, Action<int>? onSelect = null, string name = "Pages") =>
+        new(labels, selected, onSelect, name);
+
+    public static Border KeyCap(string keys) =>
+        new()
+        {
+            Child = Mono(keys),
+            Classes = { "keycap" },
+        };
+
+    public static Control ShortcutHint(string keys, string label)
+    {
+        var row = HStack(10);
+        row.VerticalAlignment = VerticalAlignment.Center;
+        var cap = KeyCap(keys);
+        cap.MinWidth = 74;
+        var capText = (TextBlock)cap.Child!;
+        capText.HorizontalAlignment = HorizontalAlignment.Center;
+        row.Children.Add(cap);
+        var text = Text(label, null, true, 12);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(text);
+        return row;
+    }
+
+    /// <summary>Label + optional help text wrapper that names and describes the inner control.</summary>
+    public static StackPanel FormField(string label, string? help, Control control)
+    {
+        var body = VStack(6);
+        var heading = Text(label, null, true, 12.5, FontWeight.SemiBold);
+        body.Children.Add(heading);
+        if (!string.IsNullOrWhiteSpace(help))
+        {
+            body.Children.Add(Muted(help, true, 11));
+        }
+
+        body.Children.Add(control);
+        AutomationProperties.SetName(control, label);
+        AutomationProperties.SetHelpText(control, string.IsNullOrWhiteSpace(help) ? label : help);
+        return body;
+    }
+
+    /// <summary>Accessible switch with a screen-reader name.</summary>
+    public static ToggleSwitch Toggle(string name, bool isChecked, Action<bool>? changed = null, string? help = null, string onContent = "On", string offContent = "Off")
+    {
+        var toggle = new ToggleSwitch
+        {
+            IsChecked = isChecked,
+            OnContent = onContent,
+            OffContent = offContent,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsTabStop = true,
+        };
+        AutomationProperties.SetName(toggle, name);
+        AutomationProperties.SetHelpText(toggle, help ?? name);
+        if (changed is not null)
+        {
+            bool suppress = false;
+            toggle.IsCheckedChanged += (_, _) =>
+            {
+                if (!suppress)
+                {
+                    changed(toggle.IsChecked == true);
+                }
+            };
+        }
+
+        return toggle;
+    }
+
+    /// <summary>Accessible slider with a screen-reader name and help text.</summary>
+    public static Slider Slider(string name, double minimum, double maximum, double value, Action<double>? changed = null, string? help = null, double tickFrequency = 0, bool snapToTick = false)
+    {
+        var slider = new Slider
+        {
+            Minimum = minimum,
+            Maximum = maximum,
+            Value = Math.Clamp(value, minimum, maximum),
+            TickFrequency = tickFrequency > 0 ? tickFrequency : 1,
+            IsSnapToTickEnabled = snapToTick,
+            IsTabStop = true,
+        };
+        AutomationProperties.SetName(slider, name);
+        AutomationProperties.SetHelpText(slider, help ?? name);
+        if (changed is not null)
+        {
+            slider.ValueChanged += (_, args) => changed(args.NewValue);
+        }
+
+        return slider;
+    }
+
+    /// <summary>Two-column detail facts table (label + text value).</summary>
+    public static Grid PropertyGrid(IEnumerable<(string Label, string Value)> rows) =>
+        PropertyGrid(rows.Select(row => (row.Label, (Control)Text(row.Value, null, true, 12.5))));
+
+    /// <summary>Two-column detail facts table (label + control).</summary>
+    public static Grid PropertyGrid(IEnumerable<(string Label, Control Value)> rows)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        int index = 0;
+        foreach (var (label, value) in rows)
+        {
+            var labelBlock = Muted(label, true, 11.5);
+            labelBlock.MinWidth = 132;
+            labelBlock.Margin = new Thickness(0, 0, 16, 8);
+            labelBlock.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetRow(labelBlock, index);
+            grid.Children.Add(labelBlock);
+
+            value.Margin = new Thickness(0, 0, 0, 8);
+            Grid.SetColumn(value, 1);
+            Grid.SetRow(value, index);
+            grid.Children.Add(value);
+            index++;
+        }
+
+        grid.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", Math.Max(1, index))));
+        return grid;
+    }
+
+    // ---------------------------------------------------------------- surface
     public static Border Badge(string text, string? variant = null)
     {
         var border = new Border
@@ -262,6 +594,7 @@ internal static class Ui
             IsTabStop = true,
         };
         AutomationProperties.SetName(field, watermark);
+        AutomationProperties.SetHelpText(field, watermark);
         return field;
     }
 
@@ -278,6 +611,7 @@ internal static class Ui
             IsTabStop = true,
         };
         AutomationProperties.SetName(readout, watermark);
+        AutomationProperties.SetHelpText(readout, watermark);
         return readout;
     }
 
@@ -285,19 +619,23 @@ internal static class Ui
     {
         var box = new TextBox { Watermark = watermark, IsTabStop = true };
         AutomationProperties.SetName(box, watermark);
+        AutomationProperties.SetHelpText(box, watermark);
         box.TextChanged += (_, _) => changed(box.Text ?? "");
         return box;
     }
 
-    public static ComboBox Drop(IEnumerable<string> items, string selected, Action<string> changed)
+    public static ComboBox Drop(IEnumerable<string> items, string selected, Action<string> changed, string? name = null)
     {
         var list = items.ToList();
         var combo = new ComboBox
         {
             ItemsSource = list,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsTabStop = true,
         };
         combo.SelectedItem = list.Contains(selected) ? selected : list.FirstOrDefault() ?? "";
+        AutomationProperties.SetName(combo, name ?? (list.Count > 0 ? $"Choose from {list.Count} options" : "Selection"));
+        AutomationProperties.SetHelpText(combo, name ?? "Use Up and Down to change the selected option.");
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedItem is string value)

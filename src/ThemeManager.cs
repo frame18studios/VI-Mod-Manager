@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -36,7 +37,69 @@ public static class ThemeManager
     public static readonly string[] CornerStyles = { "Sharp", "Balanced", "Rounded", "Soft" };
     public static readonly string[] Densities = { "Comfortable", "Compact" };
 
+    public const double ScaleReference = 13d;
+    public const double MinFontSize = 10d;
+    public const double MaxFontSize = 16d;
+
     private static byte Alpha(double alpha) => (byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255);
+
+    /// <summary>Multiplier applied to every base type size for the chosen text size.</summary>
+    public static double ScaleFor(double fontSize) =>
+        Math.Clamp(fontSize, MinFontSize, MaxFontSize) / ScaleReference;
+
+    /// <summary>Scaled font size for a base (13 px reference) size. Pure so it is unit-testable.</summary>
+    public static double ScaleFont(double baseSize, double fontSize) =>
+        Math.Round(baseSize * ScaleFor(fontSize) * 2d) / 2d;
+
+    public static string FontSizeKey(double baseSize) =>
+        "FontSize_" + baseSize.ToString("0.#", CultureInfo.InvariantCulture);
+
+    public static string LineHeightKey(double baseSize) =>
+        "LineHeight_" + baseSize.ToString("0.#", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Publishes the type-scale tokens as application resources. Controls bind to these keys, so
+    /// controls created after a text-size change scale immediately without a visual-tree walk.
+    /// </summary>
+    public static void ApplyTypeScale(double fontSize)
+    {
+        if (Application.Current is not { } app)
+        {
+            return;
+        }
+
+        double scale = ScaleFor(fontSize);
+        double Scaled(double basis) => Math.Round(basis * scale * 2d) / 2d;
+
+        SetToken(app, "FontDisplay", Scaled(29));
+        SetToken(app, "FontDisplayLine", Scaled(44));
+        SetToken(app, "FontH1", Scaled(22));
+        SetToken(app, "FontH1Line", Scaled(34));
+        SetToken(app, "FontH2", Scaled(15));
+        SetToken(app, "FontH2Line", Scaled(25));
+        SetToken(app, "FontStat", Scaled(31));
+        SetToken(app, "FontStatLine", Scaled(45));
+        SetToken(app, "FontBody", Scaled(13));
+        SetToken(app, "FontBodyLine", Scaled(20));
+        SetToken(app, "FontSmall", Scaled(12));
+        SetToken(app, "FontSmallLine", Scaled(19));
+        SetToken(app, "FontCaption", Scaled(10.5));
+        SetToken(app, "FontCaptionLine", Scaled(16));
+        SetToken(app, "FontMono", Scaled(11.5));
+        SetToken(app, "FontMonoLine", Scaled(17));
+        app.Resources["BaseFontSize"] = Scaled(13);
+
+        // Helper-created text passes any base size from 8 to 36 in half-point steps; publishing
+        // each key means those sizes follow the scale too (including rebuilt list rows).
+        for (double basis = 8; basis <= 36; basis += 0.5)
+        {
+            SetToken(app, FontSizeKey(basis), Scaled(basis));
+            SetToken(app, LineHeightKey(basis), Math.Round(basis * scale * 1.52 * 2d) / 2d);
+        }
+    }
+
+    private static void SetToken(Application app, string key, double value) =>
+        app.Resources[key] = value;
 
     public static void Apply(AppSettings settings)
     {
@@ -110,7 +173,7 @@ public static class ThemeManager
                 }
                 : new SolidColorBrush(accent);
 
-            app.Resources["BaseFontSize"] = 13d;
+            ApplyTypeScale(settings.FontSize);
 
             (double sidebar, double hero, double panelR, double card, double control, double chip) = settings.CornerStyle switch
             {

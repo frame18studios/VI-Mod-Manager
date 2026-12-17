@@ -24,6 +24,8 @@ public sealed class JsonStore<T> where T : class, new()
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+        // Settings use double.NaN for "no saved window position"; keep that round-trippable.
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
     private static readonly HashSet<string> KnownProperties = typeof(T)
