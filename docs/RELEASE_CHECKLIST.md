@@ -24,7 +24,7 @@ no package execution, no privilege escalation. No committed secrets. Nothing is 
 
 ## Advisory
 
-- [ ] `docs/FORMATS.md`, `docs/RELEASE_SIGNING.md`, `docs/ROADMAP.md`, `docs/RELEASE_CHECKLIST.md`, `README.md`, `LICENSE`.
+- [ ] `docs/FORMATS.md`, `docs/RELEASE_SIGNING.md`, `docs/RELEASE_CHECKLIST.md`, `README.md`, `LICENSE`.
 - [ ] `SHA256SUMS.txt` + `RELEASE-MANIFEST.json` produced for release artifacts.
 - [ ] `AppInfo.SigningStatus` reflects reality.
 

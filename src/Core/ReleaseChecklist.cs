@@ -133,7 +133,6 @@ public static class ReleaseChecklist
         "LICENSE",
         "docs/FORMATS.md",
         "docs/RELEASE_SIGNING.md",
-        "docs/ROADMAP.md",
         "docs/RELEASE_CHECKLIST.md",
     };
 
