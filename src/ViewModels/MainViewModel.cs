@@ -103,6 +103,7 @@ public sealed class MainViewModel
 
     public void Toggle(ModRecord mod, bool enabled) => Services.Library.Toggle(mod, enabled);
     public void Rename(ModRecord mod, string name) => Services.Library.Rename(mod, name);
+    public void SetSourceUrl(ModRecord mod, string url) => Services.Manager.SetSourceUrl(mod, url);
     public bool Move(ModRecord mod, int delta) => Services.Library.Move(mod, delta);
     public bool MoveTo(ModRecord mod, int target) => Services.Library.MoveTo(mod, target);
     public void Remove(ModRecord mod) => Services.Library.Remove(mod);

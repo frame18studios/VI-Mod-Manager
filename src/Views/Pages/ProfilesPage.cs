@@ -204,8 +204,12 @@ public partial class MainWindow
 
         try
         {
-            ModpackDocument document = _viewModel.BuildModpack(profile.Name, profile);
-            ModpackBundles.Write(path, document);
+            ModpackDocument document = await Task.Run(() =>
+            {
+                ModpackDocument built = _viewModel.BuildModpack(profile.Name, profile);
+                ModpackBundles.Write(path, built);
+                return built;
+            });
             int links = document.Entries.Count(entry => entry.SourceUrl.Length > 0);
             string warnings = document.Warnings.Count > 0
                 ? "\n\n" + string.Join("\n", document.Warnings)

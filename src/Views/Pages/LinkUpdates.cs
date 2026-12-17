@@ -39,6 +39,15 @@ public partial class MainWindow
         {
             var results = await Task.Run(() => LinkUpdateChecker.CheckAsync(_viewModel.Mods.ToList()));
             int possible = results.Count(result => result.Status == LinkUpdateStatus.PossibleUpdate);
+            _possibleUpdates = results
+                .Where(result => result.Status == LinkUpdateStatus.PossibleUpdate)
+                .Select(result => result.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (_modCards is not null)
+            {
+                RefreshLibrary();
+            }
+
             var lines = results.Select(result =>
                 $"{Label(result.Status)} · {result.Name}\n  {result.Detail}").Take(20);
             string body = string.Join("\n\n", lines);
@@ -48,7 +57,10 @@ public partial class MainWindow
             }
 
             await Dialogs.Info(this, "Update check",
-                $"{possible} possible update(s) out of {results.Count} checked.\n\n" + body);
+                $"{possible} possible update(s) out of {results.Count} checked.\n\n" + body
+                + (possible > 0
+                    ? "\n\nOpen a mod in the Library and use its Dependencies tab to update it."
+                    : ""));
         }
         catch (Exception exception)
         {

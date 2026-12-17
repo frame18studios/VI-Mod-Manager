@@ -43,6 +43,8 @@ public partial class MainWindow
     private TextBlock _bulkCount = null!;
     private readonly Dictionary<string, Button> _modRowButtons = new(StringComparer.Ordinal);
     private List<string> _visibleModIds = new();
+    private HashSet<string> _possibleUpdates = new(StringComparer.OrdinalIgnoreCase);
+    private Button _updatesButton = null!;
 
     private Control BuildLibraryPage()
     {
@@ -55,13 +57,19 @@ public partial class MainWindow
         };
 
         var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto") };
-        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         headerRow.Children.Add(Ui.H2("Mods"));
         _libraryCount = Ui.Kicker("0 mods");
         _libraryCount.HorizontalAlignment = HorizontalAlignment.Right;
         _libraryCount.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(_libraryCount, 1);
         headerRow.Children.Add(_libraryCount);
+        _updatesButton = Ui.BusyBtn("Updates", CheckUpdatesAsync, "ghost chip",
+            "Check saved source links for all mods (explicit; reads HTTPS headers only)");
+        _updatesButton.Margin = new Thickness(10, 0, 0, 0);
+        _updatesButton.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_updatesButton, 2);
+        headerRow.Children.Add(_updatesButton);
         leftGrid.Children.Add(headerRow);
 
         _kindFilter = Settings.LibraryKindFilter;
@@ -263,6 +271,13 @@ public partial class MainWindow
         _libraryCount.Text = query.Length == 0 && _kindFilter == "All" && _statusFilterValue == "All"
             ? $"{all.Count} mod(s)"
             : $"{filtered.Count} / {all.Count}";
+        if (_updatesButton is not null)
+        {
+            _updatesButton.Content = _possibleUpdates.Count > 0
+                ? $"Updates ({_possibleUpdates.Count})"
+                : "Updates";
+        }
+
         UpdateBulkBar();
         if (!_configDirty)
         {
@@ -498,6 +513,11 @@ public partial class MainWindow
         if (mod.SourceUrl.Length > 0)
         {
             badges.Children.Add(Ui.Badge("Source link"));
+        }
+
+        if (_possibleUpdates.Contains(mod.Name))
+        {
+            badges.Children.Add(Ui.Badge("Update available", "accent"));
         }
 
         if (_buildMismatchNames.Contains(mod.Name))
@@ -942,21 +962,89 @@ public partial class MainWindow
 
     private Border BuildOverviewCard(ModRecord mod, string? target)
     {
-        var (card, body) = SectionCard("Package details");
+        var (card, body) = SectionCard("Mod details");
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("140,*"),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto,Auto"),
         };
-        AddDetailRow(grid, 0, "Archive", mod.Package);
-        AddDetailRow(grid, 1, "Category", $"{mod.Kind} — {ModClassifier.Hint(mod.Kind)}");
-        AddDetailRow(grid, 2, "Payload", _viewModel.DeployableSummary(mod));
+        AddDetailRow(grid, 0, "Package", mod.Package);
+        AddDetailRow(grid, 1, "Kind", $"{mod.Kind} — {ModClassifier.Hint(mod.Kind)}");
+        AddDetailRow(grid, 2, "Deploys", _viewModel.DeployableSummary(mod));
         AddDetailRow(grid, 3, "SHA-256", mod.Sha256.Length > 36 ? mod.Sha256[..36] + "…" : mod.Sha256);
         AddDetailRow(grid, 4, "Config output", target ?? "Not declared (app-only)");
         AddDetailRow(grid, 5, "Deployed at", mod.LoadedAt ?? "Not deployed");
         AddDetailRow(grid, 6, "Load order", $"#{(mod.Priority + 1).ToString(CultureInfo.InvariantCulture)}");
         body.Children.Add(grid);
+
+        var sourceRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        sourceRow.Margin = new Thickness(0, 8, 0, 0);
+        var source = mod.SourceUrl.Length > 0
+            ? Ui.Mono(mod.SourceUrl, true)
+            : Ui.Muted("No source link saved. Update checks need an https:// link.", true, 11);
+        source.VerticalAlignment = VerticalAlignment.Center;
+        sourceRow.Children.Add(source);
+
+        var change = Ui.Btn(mod.SourceUrl.Length > 0 ? "Change link" : "Attach link", () =>
+            Ui.RunGuarded(this, "Source link", () => EditSourceUrlAsync(mod)), "ghost chip",
+            "Save an https:// source link so update checks can run for this mod");
+        change.Margin = new Thickness(10, 0, 0, 0);
+        Grid.SetColumn(change, 1);
+        sourceRow.Children.Add(change);
+
+        if (mod.SourceUrl.Length > 0)
+        {
+            var clear = Ui.Btn("Clear", () =>
+                Ui.RunGuarded(this, "Source link", () => ClearSourceUrlAsync(mod)), "ghost chip");
+            clear.Margin = new Thickness(6, 0, 0, 0);
+            Grid.SetColumn(clear, 2);
+            sourceRow.Children.Add(clear);
+        }
+
+        body.Children.Add(sourceRow);
         return card;
+    }
+
+    private async Task EditSourceUrlAsync(ModRecord mod)
+    {
+        string? url = await Dialogs.Prompt(this, "Source link",
+            "Absolute https:// link used by update checks. Leave empty to clear:", mod.SourceUrl);
+        if (url is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _viewModel.SetSourceUrl(mod, url.Trim());
+            RefreshAll();
+            Notify("Source link saved.", "good");
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not save the source link", exception.Message);
+        }
+    }
+
+    private async Task ClearSourceUrlAsync(ModRecord mod)
+    {
+        bool confirmed = await Dialogs.Confirm(this, "Clear source link",
+            "Remove the saved source link? Update checks will not run for this mod.",
+            "Clear", true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            _viewModel.SetSourceUrl(mod, "");
+            RefreshAll();
+        }
+        catch (Exception exception)
+        {
+            await Dialogs.Info(this, "Could not clear the source link", exception.Message);
+        }
     }
 
     private Border BuildRequirementsCard(IReadOnlyList<string> warnings)

@@ -981,6 +981,28 @@ public sealed class ModManager
         AddHistory("Renamed", mod.Name);
     }
 
+    /// <summary>
+    /// Saves or clears the HTTPS source link used by explicit update checks. Only an absolute
+    /// HTTPS URL is accepted; stale validator headers are dropped when the link changes.
+    /// </summary>
+    public void SetSourceUrl(ModRecord mod, string url)
+    {
+        using var operation = EnterOperation();
+        url = (url ?? "").Trim();
+        if (url.Length > 0
+            && (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException("Only an absolute https:// source link can be saved.");
+        }
+
+        mod.SourceUrl = url;
+        mod.SourceETag = "";
+        mod.SourceLastModified = "";
+        mod.SourceLength = null;
+        Store.Save();
+        AddHistory(url.Length == 0 ? "Cleared source link" : "Saved source link", mod.Name);
+    }
+
     public bool Move(ModRecord mod, int delta)
     {
         using var operation = EnterOperation();

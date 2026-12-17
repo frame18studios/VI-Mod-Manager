@@ -51,7 +51,6 @@ public partial class MainWindow
     private TextBlock _dedupeInfo = null!;
     private StackPanel _storageLedgerPanel = null!;
     private TextBlock _adapterInfo = null!;
-    private TextBlock _trashInfo = null!;
     private bool _suppressSettingEvents;
     private int _settingsTabIndex;
 
@@ -118,6 +117,29 @@ public partial class MainWindow
 
         _settingsTabBody.Content = content;
         RefreshSettings();
+        if (_settingsTabIndex == 3)
+        {
+            RefreshStorageSummaries();
+        }
+    }
+
+    /// <summary>Recomputes the Storage tab whenever it is shown or after a mutation.</summary>
+    private void RefreshStorageSummaries()
+    {
+        if (_storageLedgerPanel is not null)
+        {
+            Ui.RunGuarded(this, "Storage ledger", RefreshStorageLedgerAsync);
+        }
+
+        if (_dedupeInfo is not null)
+        {
+            Ui.RunGuarded(this, "Duplicate analysis", RefreshDuplicateSummaryAsync);
+        }
+
+        if (_adapterInfo is not null)
+        {
+            RefreshAdapterSummary();
+        }
     }
 
     // ============================================================ appearance
@@ -678,8 +700,11 @@ public partial class MainWindow
 
         var settingsRow = new WrapPanel();
         settingsRow.Children.Add(Spaced(Ui.Btn("Open settings file", () =>
-            OpenFolderInExplorer(Path.GetDirectoryName(_services.Settings.FilePath) ?? _services.Root),
-            "ghost chip", "Show data/settings.json in File Explorer")));
+            RevealInExplorer(_services.Settings.FilePath),
+            "ghost chip", "Reveal data/settings.json in File Explorer")));
+        settingsRow.Children.Add(Spaced(Ui.Btn("Recycle bin →",
+            () => GoTab(Pages.Activity, Tabs.ActivityTrash), "ghost chip",
+            "Retention limits and emptying live on the Activity page")));
         storageBody.Children.Add(settingsRow);
         root.Children.Add(storageCard);
 
@@ -689,9 +714,8 @@ public partial class MainWindow
             true, 11));
         _storageLedgerPanel = Ui.VStack(4);
         ledgerBody.Children.Add(_storageLedgerPanel);
-        ledgerBody.Children.Add(Spaced(Ui.Btn("Refresh ledger", RefreshStorageLedger, "ghost chip")));
+        ledgerBody.Children.Add(Spaced(Ui.BusyBtn("Refresh ledger", RefreshStorageLedgerAsync, "ghost chip")));
         root.Children.Add(ledgerCard);
-        RefreshStorageLedger();
 
         var (dedupeCard, dedupeBody) = SectionCard("Library deduplication");
         dedupeBody.Children.Add(ToggleRow("Allow hard-link dedupe",
@@ -700,98 +724,18 @@ public partial class MainWindow
             {
                 s.UsePackageHardLinks = value;
                 _services.Settings.Save();
-                RefreshDuplicateSummary();
+                Ui.RunGuarded(this, "Duplicate analysis", RefreshDuplicateSummaryAsync);
             })));
         _dedupeInfo = Ui.Muted("Analyzing…", true, 11.5);
         dedupeBody.Children.Add(_dedupeInfo);
         var dedupeRow = new WrapPanel();
-        dedupeRow.Children.Add(Spaced(Ui.Btn("Analyze duplicates", RefreshDuplicateSummary, "ghost chip")));
+        dedupeRow.Children.Add(Spaced(Ui.BusyBtn("Analyze duplicates", RefreshDuplicateSummaryAsync, "ghost chip")));
         dedupeRow.Children.Add(Spaced(Ui.BusyBtn("Reclaim space", ReclaimPackageSpaceAsync, "primary chip")));
         dedupeBody.Children.Add(dedupeRow);
         dedupeBody.Children.Add(Ui.Muted(
             "Only verified copies are linked; a changed archive is skipped. Editing one linked archive also edits its twins, so treat imported packages as immutable.",
             true, 10.5));
         root.Children.Add(dedupeCard);
-
-        var (trashCard, trashBody) = SectionCard("Recycle bin");
-        _trashInfo = Ui.Muted("Checking…", true, 11.5);
-        trashBody.Children.Add(_trashInfo);
-
-        var retentionBox = new TextBox
-        {
-            Text = _services.Settings.Current.TrashRetentionDays.ToString(),
-            Width = 92,
-            Watermark = "0",
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        var retentionRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        retentionRow.Children.Add(Ui.Muted("Keep items for days (0 = never auto-expire)", true, 11.5));
-        Grid.SetColumn(retentionBox, 1);
-        retentionRow.Children.Add(retentionBox);
-        trashBody.Children.Add(retentionRow);
-
-        var maxItemsBox = new TextBox
-        {
-            Text = _services.Settings.Current.TrashMaxItems.ToString(),
-            Width = 92,
-            Watermark = "0",
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        var maxItemsRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        maxItemsRow.Children.Add(Ui.Muted("Maximum items (0 = unlimited)", true, 11.5));
-        Grid.SetColumn(maxItemsBox, 1);
-        maxItemsRow.Children.Add(maxItemsBox);
-        trashBody.Children.Add(maxItemsRow);
-
-        void SaveTrashPolicy()
-        {
-            if (!int.TryParse(retentionBox.Text, out int retentionDays)
-                || !int.TryParse(maxItemsBox.Text, out int maxItems))
-            {
-                retentionBox.Text = _services.Settings.Current.TrashRetentionDays.ToString();
-                maxItemsBox.Text = _services.Settings.Current.TrashMaxItems.ToString();
-                return;
-            }
-
-            var settings = _services.Settings.Current;
-            settings.TrashRetentionDays = Math.Clamp(retentionDays, 0, 3650);
-            settings.TrashMaxItems = Math.Clamp(maxItems, 0, 10000);
-            retentionBox.Text = settings.TrashRetentionDays.ToString();
-            maxItemsBox.Text = settings.TrashMaxItems.ToString();
-            _services.Settings.Save();
-            _services.Manager.PruneTrash(settings.TrashRetentionDays, settings.TrashMaxItems);
-            RefreshTrashSummary();
-        }
-
-        retentionBox.LostFocus += (_, _) => SaveTrashPolicy();
-        maxItemsBox.LostFocus += (_, _) => SaveTrashPolicy();
-        retentionBox.KeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Enter)
-            {
-                SaveTrashPolicy();
-                args.Handled = true;
-            }
-        };
-        maxItemsBox.KeyDown += (_, args) =>
-        {
-            if (args.Key == Key.Enter)
-            {
-                SaveTrashPolicy();
-                args.Handled = true;
-            }
-        };
-        trashBody.Children.Add(Ui.Muted(
-            "Changing these limits can permanently remove old recycle-bin contents.", true, 10.5));
-
-        var trashRow = new WrapPanel();
-        trashRow.Children.Add(Spaced(Ui.Btn("Refresh", RefreshTrashSummary, "ghost chip")));
-        trashRow.Children.Add(Spaced(Ui.BusyBtn("Empty trash", EmptyTrashAsync, "danger chip")));
-        trashBody.Children.Add(trashRow);
-        trashBody.Children.Add(Ui.Muted(
-            "Removed packages, a cleared activity log, and repair/dedupe snapshots are moved here, not deleted. "
-            + "Emptying the bin is permanent.", true, 10.5));
-        root.Children.Add(trashCard);
 
         var (adapterCard, adapterBody) = SectionCard("Opaque adapters");
         _adapterInfo = Ui.Muted("Loading…", true, 11.5);
@@ -840,9 +784,6 @@ public partial class MainWindow
         resetBody.Children.Add(resetRow);
         root.Children.Add(resetCard);
 
-        RefreshDuplicateSummary();
-        RefreshAdapterSummary();
-        RefreshTrashSummary();
         return root;
     }
 
@@ -858,20 +799,6 @@ public partial class MainWindow
         {
             await Dialogs.Info(this, "Diagnostics failed", exception.Message);
         }
-    }
-
-    private void RefreshTrashSummary()
-    {
-        if (_trashInfo is null)
-        {
-            return;
-        }
-
-        var entries = _viewModel.Trash();
-        long bytes = entries.Sum(entry => entry.Bytes);
-        _trashInfo.Text = entries.Count == 0
-            ? "Recycle bin is empty."
-            : $"{entries.Count} item(s) · about {PackageFetcher.FormatBytes(bytes)}";
     }
 
     private async Task EmptyTrashAsync()
@@ -892,9 +819,8 @@ public partial class MainWindow
             return;
         }
 
-        _viewModel.EmptyTrash();
+        await Task.Run(() => _viewModel.EmptyTrash());
         RefreshAll();
-        RefreshTrashSummary();
     }
 
     private void RefreshAdapterSummary()
@@ -913,43 +839,71 @@ public partial class MainWindow
         }
     }
 
-    private void RefreshStorageLedger()
+    private bool _storageRefreshing;
+
+    private async Task RefreshStorageLedgerAsync()
     {
-        if (_storageLedgerPanel is null)
+        if (_storageLedgerPanel is null || _storageRefreshing)
         {
             return;
         }
 
-        Ui.Clear(_storageLedgerPanel);
-        IReadOnlyList<ModStorageUsage> usage = _services.Manager.MeasureModStorage();
-        if (usage.Count == 0)
+        _storageRefreshing = true;
+        try
         {
-            _storageLedgerPanel.Children.Add(Ui.Muted("No packages in the library.", true, 11));
-            return;
+            Ui.Clear(_storageLedgerPanel);
+            _storageLedgerPanel.Children.Add(Ui.Muted("Measuring package storage…", true, 11));
+            IReadOnlyList<ModStorageUsage> usage;
+            try
+            {
+                usage = await Task.Run(() => _services.Manager.MeasureModStorage());
+            }
+            catch (Exception exception)
+            {
+                _storageLedgerPanel.Children.Add(Ui.Muted(
+                    "Could not measure storage: " + exception.Message, true, 11));
+                return;
+            }
+
+            if (_storageLedgerPanel is null)
+            {
+                return;
+            }
+
+            Ui.Clear(_storageLedgerPanel);
+            if (usage.Count == 0)
+            {
+                _storageLedgerPanel.Children.Add(Ui.Muted("No mods in the library.", true, 11));
+                return;
+            }
+
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
+            header.Children.Add(Ui.Muted("Mod", true, 10.5));
+            AddLedgerCell(header, "Archive", 1);
+            AddLedgerCell(header, "Deployed", 2);
+            AddLedgerCell(header, "Backups", 3);
+            AddLedgerCell(header, "Total", 4);
+            _storageLedgerPanel.Children.Add(header);
+
+            foreach (ModStorageUsage item in usage.Take(12))
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
+                row.Children.Add(Ui.Text(item.Name, null, false, 11.5));
+                AddLedgerCell(row, PackageFetcher.FormatBytes(item.ArchiveBytes), 1);
+                AddLedgerCell(row, PackageFetcher.FormatBytes(item.DeployedBytes), 2);
+                AddLedgerCell(row, PackageFetcher.FormatBytes(item.BackupBytes), 3);
+                AddLedgerCell(row, PackageFetcher.FormatBytes(item.TotalBytes), 4);
+                _storageLedgerPanel.Children.Add(row);
+            }
+
+            _storageLedgerPanel.Children.Add(Ui.Muted(
+                $"{usage.Count} mod(s) · {PackageFetcher.FormatBytes(usage.Sum(item => item.TotalBytes))} tracked.",
+                true, 10.5));
         }
-
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
-        header.Children.Add(Ui.Muted("Package", true, 10.5));
-        AddLedgerCell(header, "Archive", 1);
-        AddLedgerCell(header, "Deployed", 2);
-        AddLedgerCell(header, "Backups", 3);
-        AddLedgerCell(header, "Total", 4);
-        _storageLedgerPanel.Children.Add(header);
-
-        foreach (ModStorageUsage item in usage.Take(12))
+        finally
         {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
-            row.Children.Add(Ui.Text(item.Name, null, false, 11.5));
-            AddLedgerCell(row, PackageFetcher.FormatBytes(item.ArchiveBytes), 1);
-            AddLedgerCell(row, PackageFetcher.FormatBytes(item.DeployedBytes), 2);
-            AddLedgerCell(row, PackageFetcher.FormatBytes(item.BackupBytes), 3);
-            AddLedgerCell(row, PackageFetcher.FormatBytes(item.TotalBytes), 4);
-            _storageLedgerPanel.Children.Add(row);
+            _storageRefreshing = false;
         }
-
-        _storageLedgerPanel.Children.Add(Ui.Muted(
-            $"{usage.Count} package(s) · {PackageFetcher.FormatBytes(usage.Sum(item => item.TotalBytes))} tracked.",
-            true, 10.5));
     }
 
     private static void AddLedgerCell(Grid row, string text, int column)
@@ -961,9 +915,11 @@ public partial class MainWindow
         row.Children.Add(cell);
     }
 
-    private void RefreshDuplicateSummary()
+    private bool _dedupeAnalyzing;
+
+    private async Task RefreshDuplicateSummaryAsync()
     {
-        if (_dedupeInfo is null)
+        if (_dedupeInfo is null || _dedupeAnalyzing)
         {
             return;
         }
@@ -980,18 +936,46 @@ public partial class MainWindow
             return;
         }
 
-        var groups = _viewModel.AnalyzePackageDuplicates();
-        if (groups.Count == 0)
+        _dedupeAnalyzing = true;
+        _dedupeInfo.Text = "Analyzing duplicates…";
+        try
         {
-            _dedupeInfo.Text = "No byte-identical package archives found.";
-            return;
-        }
+            IReadOnlyList<PackageDuplicateGroup> groups;
+            try
+            {
+                groups = await Task.Run(() => _viewModel.AnalyzePackageDuplicates());
+            }
+            catch (Exception exception)
+            {
+                if (_dedupeInfo is not null)
+                {
+                    _dedupeInfo.Text = "Could not analyze duplicates: " + exception.Message;
+                }
 
-        long reclaimable = groups.Sum(group => group.ReclaimableBytes);
-        _dedupeInfo.Text =
-            $"{groups.Count} duplicate group(s) · about {PackageFetcher.FormatBytes(reclaimable)} reclaimable\n"
-            + string.Join("\n", groups.Take(5).Select(group =>
-                $"  {string.Join(", ", group.PackageNames.Take(3))} · {PackageFetcher.FormatBytes(group.BytesEach)} each"));
+                return;
+            }
+
+            if (_dedupeInfo is null)
+            {
+                return;
+            }
+
+            if (groups.Count == 0)
+            {
+                _dedupeInfo.Text = "No byte-identical package archives found.";
+                return;
+            }
+
+            long reclaimable = groups.Sum(group => group.ReclaimableBytes);
+            _dedupeInfo.Text =
+                $"{groups.Count} duplicate group(s) · about {PackageFetcher.FormatBytes(reclaimable)} reclaimable\n"
+                + string.Join("\n", groups.Take(5).Select(group =>
+                    $"  {string.Join(", ", group.PackageNames.Take(3))} · {PackageFetcher.FormatBytes(group.BytesEach)} each"));
+        }
+        finally
+        {
+            _dedupeAnalyzing = false;
+        }
     }
 
     private async Task ReclaimPackageSpaceAsync()
@@ -1004,7 +988,7 @@ public partial class MainWindow
         }
 
         PackageCompactResult result = await Task.Run(() => _viewModel.CompactPackageDuplicates());
-        RefreshDuplicateSummary();
+        RefreshStorageSummaries();
         string body = $"Linked {result.Linked} package(s) and reclaimed about {PackageFetcher.FormatBytes(result.ReclaimedBytes)}.";
         if (result.Errors.Count > 0)
         {
@@ -1037,6 +1021,16 @@ public partial class MainWindow
         creditBody.Children.Add(CreditRow(".NET", "MIT", "Runtime"));
         creditBody.Children.Add(CreditRow("SharpCompress", "MIT", "7z and RAR extraction"));
         root.Children.Add(creditCard);
+
+        var (dataCard, dataBody) = SectionCard("Data", "Everything is stored locally");
+        dataBody.Children.Add(Ui.PropertyGrid(new (string Label, Control Value)[]
+        {
+            ("Data root", Ui.Mono(_services.Root, true)),
+            ("Schema", Ui.Mono($"v{DataSchema.CurrentVersion}", true)),
+            ("Settings", Ui.Mono(_services.Settings.FilePath, true)),
+            ("Log", Ui.Mono(AppLog.FilePath ?? "Not configured", true)),
+        }));
+        root.Children.Add(dataCard);
 
         return root;
     }

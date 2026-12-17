@@ -488,10 +488,15 @@ public partial class MainWindow
         var errors = new List<string>();
         int repaired = 0;
         BeginBusy("Repairing drifted files…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
-            foreach (var mod in drifted)
+            for (int index = 0; index < drifted.Count; index++)
             {
+                var mod = drifted[index];
+                _busyText.Text = $"Repairing {index + 1}/{drifted.Count}: {mod.Name}…";
+                _busyBar.Value = index * 100.0 / drifted.Count;
                 try
                 {
                     repaired += await _viewModel.RepairAsync(mod, target);
@@ -501,6 +506,8 @@ public partial class MainWindow
                     errors.Add(mod.Name + ": " + exception.Message);
                 }
             }
+
+            _busyBar.Value = 100;
         }
         finally
         {
@@ -542,16 +549,23 @@ public partial class MainWindow
         int modified = 0;
         int unreadable = 0;
         BeginBusy("Auditing deployed files…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
-            foreach (var mod in installed)
+            for (int index = 0; index < installed.Count; index++)
             {
+                var mod = installed[index];
+                _busyText.Text = $"Auditing {index + 1}/{installed.Count}: {mod.Name}…";
+                _busyBar.Value = index * 100.0 / installed.Count;
                 DeploymentAudit audit = await _viewModel.AuditAsync(mod, target);
                 verified += audit.Verified;
                 missing += audit.Missing;
                 modified += audit.Modified;
                 unreadable += audit.Unreadable;
             }
+
+            _busyBar.Value = 100;
         }
         catch (Exception exception)
         {
@@ -623,21 +637,30 @@ public partial class MainWindow
         var mods = _viewModel.Mods.ToList();
         if (mods.Count == 0)
         {
+            await Dialogs.Info(this, "Verify mods",
+                "The library is empty, so there is nothing to verify.");
             return;
         }
 
         var failures = new List<string>();
-        BeginBusy("Verifying packages…");
+        BeginBusy("Verifying mods…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
-            foreach (var mod in mods)
+            for (int index = 0; index < mods.Count; index++)
             {
+                var mod = mods[index];
+                _busyText.Text = $"Verifying {index + 1}/{mods.Count}: {mod.Name}…";
+                _busyBar.Value = index * 100.0 / mods.Count;
                 PackageVerification result = await _viewModel.VerifyAsync(mod);
                 if (!result.Matches)
                 {
                     failures.Add(mod.Name + " — " + result.Message);
                 }
             }
+
+            _busyBar.Value = 100;
         }
         finally
         {

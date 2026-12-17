@@ -21,13 +21,24 @@ public partial class MainWindow
         var body = Ui.VStack(12);
         body.Children.Add(Ui.SectionHeader("Activity log"));
 
-        var controls = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        _historySearch = Ui.Search("Filter by action, package name, or detail…", _ => RefreshHistory());
+        var controls = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        _historySearch = Ui.Search("Filter by action, mod name, or detail…", _ => RefreshHistory());
         controls.Children.Add(_historySearch);
+
+        var copy = Ui.Btn("Copy", () =>
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard && _historyBox is not null)
+            {
+                _ = clipboard.SetTextAsync(_historyBox.Text ?? "");
+            }
+        }, "ghost chip", "Copy the filtered log to the clipboard");
+        copy.Margin = new Thickness(10, 0, 0, 0);
+        Grid.SetColumn(copy, 1);
+        controls.Children.Add(copy);
 
         var clear = Ui.BusyBtn("Clear log", ClearHistoryAsync, "danger chip");
         clear.Margin = new Thickness(10, 0, 0, 0);
-        Grid.SetColumn(clear, 1);
+        Grid.SetColumn(clear, 2);
         controls.Children.Add(clear);
 
         body.Children.Add(controls);
@@ -117,7 +128,7 @@ public partial class MainWindow
         BeginBusy("Undoing…");
         try
         {
-            ViModManager.Core.UndoOutcome outcome = _viewModel.UndoLast();
+            ViModManager.Core.UndoOutcome outcome = await Task.Run(() => _viewModel.UndoLast());
             RefreshAll();
             RefreshHistory();
             await Dialogs.Info(this, outcome.Success ? "Undone" : "Undo failed", outcome.Message);

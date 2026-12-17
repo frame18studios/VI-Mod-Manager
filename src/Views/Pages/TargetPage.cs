@@ -201,7 +201,10 @@ public partial class MainWindow
     /// Re-checks the target and refreshes only the visible Target tab. Other tabs refresh when
     /// they are selected, so navigating never runs every scan at once.
     /// </summary>
-    private void RefreshTarget(bool fullGuard = false)
+    private void RefreshTarget(bool fullGuard = false) =>
+        Ui.RunGuarded(this, "Target refresh", () => RefreshTargetAsync(fullGuard));
+
+    private async Task RefreshTargetAsync(bool fullGuard)
     {
         if (_refreshing)
         {
@@ -211,15 +214,15 @@ public partial class MainWindow
         _refreshing = true;
         try
         {
-            UpdateTargetGuard(fullGuard);
-            if (_tabPages.TryGetValue(Pages.Target, out TabPage? tabPage))
+            await EnsureTargetGuardAsync(fullGuard);
+            if (IsActiveTab(Pages.Target, Tabs.TargetFolder))
+            {
+                await RefreshTargetFolderAsync();
+            }
+            else if (_tabPages.TryGetValue(Pages.Target, out TabPage? tabPage))
             {
                 tabPage.Tabs[tabPage.Active].Refresh();
             }
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("Target page refresh failed.", exception);
         }
         finally
         {
@@ -227,65 +230,92 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateTargetGuard(bool fullGuard)
+    /// <summary>Runs the folder guard off the UI thread; the process guard only on Rescan.</summary>
+    private async Task<TargetGuardResult> EnsureTargetGuardAsync(bool fullGuard)
     {
         string path = _services.Settings.Current.TargetPath.Trim();
         bool hasPath = path.Length > 0 && Directory.Exists(path);
         if (!string.Equals(path, _guardPath, StringComparison.OrdinalIgnoreCase) || fullGuard)
         {
-            _guardResult = hasPath
+            _guardResult = await Task.Run(() => hasPath
                 ? (fullGuard ? TargetGuard.Check(path) : TargetGuard.CheckFolder(path))
-                : new TargetGuardResult(false, "", Array.Empty<string>());
+                : new TargetGuardResult(false, "", Array.Empty<string>()));
             _guardPath = path;
         }
+
+        return _guardResult;
     }
 
-    private void RefreshTargetFolder()
+    private int _folderScan;
+
+    private void RefreshTargetFolder() =>
+        Ui.RunGuarded(this, "Target folder", RefreshTargetFolderAsync);
+
+    private async Task RefreshTargetFolderAsync()
     {
         if (_targetPath is null || _targetInfo is null || _targetFolders is null)
         {
             return;
         }
 
-        UpdateTargetGuard(false);
+        int scan = ++_folderScan;
+        TargetGuardResult guard = await EnsureTargetGuardAsync(false);
         string path = _services.Settings.Current.TargetPath.Trim();
         bool hasPath = path.Length > 0 && Directory.Exists(path);
-        TargetGuardResult guard = _guardResult;
-
+        _targetPath.Text = path;
         if (!hasPath)
         {
-            _targetPath.Text = path;
             _targetInfo.Text = path.Length == 0
                 ? "No folder selected."
                 : "That folder no longer exists.";
             _targetFolders.Text = "Select a folder to inspect its top-level layout.";
+            RefreshSavedTargets();
+            return;
+        }
+
+        _targetInfo.Text = "Scanning…";
+        TargetFolderInfo info;
+        try
+        {
+            info = await Task.Run(() => _viewModel.InspectTarget(path));
+        }
+        catch (Exception exception)
+        {
+            if (scan == _folderScan && _targetInfo is not null)
+            {
+                _targetInfo.Text = "Could not scan the folder: " + exception.Message;
+            }
+
+            return;
+        }
+
+        if (scan != _folderScan || _targetInfo is null || _targetFolders is null)
+        {
+            return;
+        }
+
+        _targetInfo.Text =
+            $"{info.TopLevelFiles:N0} file(s) at the top level · {FormatBytes(info.TopLevelBytes)} · {info.Folders.Count} subfolder(s)"
+            + FreeSpaceText(path)
+            + (guard.Allowed ? "" : $"\n⚠ {guard.Message}");
+
+        if (info.Folders.Count == 0)
+        {
+            _targetFolders.Text = "No subfolders at the top level.";
         }
         else
         {
-            _targetPath.Text = path;
-            TargetFolderInfo info = _viewModel.InspectTarget(path);
-            _targetInfo.Text =
-                $"{info.TopLevelFiles:N0} file(s) at the top level · {FormatBytes(info.TopLevelBytes)} · {info.Folders.Count} subfolder(s)"
-                + (guard.Allowed ? "" : $"\n⚠ {guard.Message}");
-
-            if (info.Folders.Count == 0)
+            var builder = new StringBuilder();
+            builder.AppendLine($"{info.Folders.Count} subfolder(s)");
+            foreach (string folder in info.Folders)
             {
-                _targetFolders.Text = "No subfolders at the top level.";
+                builder.AppendLine($"  /{folder}");
             }
-            else
-            {
-                var builder = new StringBuilder();
-                builder.AppendLine($"{info.Folders.Count} subfolder(s)");
-                foreach (string folder in info.Folders)
-                {
-                    builder.AppendLine($"  /{folder}");
-                }
 
-                _targetFolders.Text = builder.ToString().TrimEnd();
-            }
+            _targetFolders.Text = builder.ToString().TrimEnd();
         }
 
-        SafeRefresh("saved targets", RefreshSavedTargets);
+        RefreshSavedTargets();
     }
 
     private void RefreshTargetSnapshots()
@@ -296,13 +326,13 @@ public partial class MainWindow
 
     private void RefreshTargetScripts()
     {
-        SafeRefresh("scripts", RefreshScripts);
+        RefreshScripts();
         SafeRefresh("script sets", RefreshScriptSets);
     }
 
     private void RefreshTargetContainers()
     {
-        SafeRefresh("opaque containers", RefreshOpaqueContainers);
+        RefreshOpaqueContainers();
     }
 
     private static void SafeRefresh(string name, Action action)
@@ -486,16 +516,42 @@ public partial class MainWindow
         }
     }
 
-    private void RefreshScripts()
+    private int _scriptScan;
+
+    private void RefreshScripts() =>
+        Ui.RunGuarded(this, "Script files", RefreshScriptsAsync);
+
+    private async Task RefreshScriptsAsync()
     {
         if (_scriptPanel is null || _scriptInfo is null)
         {
             return;
         }
 
-        Ui.Clear(_scriptPanel);
+        int scan = ++_scriptScan;
         string path = _services.Settings.Current.TargetPath.Trim();
-        ScriptScanResult result = _viewModel.ScanScripts(path);
+        _scriptInfo.Text = "Scanning script files…";
+        ScriptScanResult result;
+        try
+        {
+            result = await Task.Run(() => _viewModel.ScanScripts(path));
+        }
+        catch (Exception exception)
+        {
+            if (scan == _scriptScan && _scriptInfo is not null)
+            {
+                _scriptInfo.Text = "Could not scan scripts: " + exception.Message;
+            }
+
+            return;
+        }
+
+        if (scan != _scriptScan || _scriptPanel is null || _scriptInfo is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_scriptPanel);
         _scriptInfo.Text = result.Message;
         if (!Directory.Exists(path))
         {
@@ -640,16 +696,42 @@ public partial class MainWindow
         RefreshScriptSets();
     }
 
-    private void RefreshOpaqueContainers()
+    private int _opaqueScan;
+
+    private void RefreshOpaqueContainers() =>
+        Ui.RunGuarded(this, "Opaque containers", RefreshOpaqueContainersAsync);
+
+    private async Task RefreshOpaqueContainersAsync()
     {
         if (_opaquePanel is null || _opaqueInfo is null)
         {
             return;
         }
 
-        Ui.Clear(_opaquePanel);
+        int scan = ++_opaqueScan;
         string path = _services.Settings.Current.TargetPath.Trim();
-        OpaqueContainerScan result = _viewModel.ScanOpaqueContainers(path);
+        _opaqueInfo.Text = "Scanning opaque containers…";
+        OpaqueContainerScan result;
+        try
+        {
+            result = await Task.Run(() => _viewModel.ScanOpaqueContainers(path));
+        }
+        catch (Exception exception)
+        {
+            if (scan == _opaqueScan && _opaqueInfo is not null)
+            {
+                _opaqueInfo.Text = "Could not scan containers: " + exception.Message;
+            }
+
+            return;
+        }
+
+        if (scan != _opaqueScan || _opaquePanel is null || _opaqueInfo is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_opaquePanel);
         _opaqueInfo.Text = result.Message;
         if (result.Errors.Count > 0)
         {
@@ -694,8 +776,7 @@ public partial class MainWindow
     private async Task ExportOpaqueInventoryAsync()
     {
         string path = _services.Settings.Current.TargetPath.Trim();
-        OpaqueContainerScan scan = _viewModel.ScanOpaqueContainers(path);
-        if (scan.Path.Length == 0)
+        if (path.Length == 0 || !Directory.Exists(path))
         {
             await Dialogs.Info(this, "Opaque containers", "Choose an existing target folder first.");
             return;
@@ -720,9 +801,14 @@ public partial class MainWindow
 
         try
         {
-            string saved = _viewModel.ExportOpaqueManifest(destination, scan);
+            var (saved, count) = await Task.Run(() =>
+            {
+                OpaqueContainerScan scan = _viewModel.ScanOpaqueContainers(path);
+                string savedPath = _viewModel.ExportOpaqueManifest(destination, scan);
+                return (savedPath, scan.Files.Count);
+            });
             await Dialogs.Info(this, "Opaque containers",
-                $"Saved {scan.Files.Count} entry/entries to\n{saved}\n\nThis file contains paths and sizes only.");
+                $"Saved {count} entry/entries to\n{saved}\n\nThis file contains paths and sizes only.");
         }
         catch (Exception exception) when (exception is PackageException or IOException
             or UnauthorizedAccessException)
@@ -784,6 +870,7 @@ public partial class MainWindow
             string size = stats.Truncated ? "200,000+ files" : $"{stats.Files:N0} file(s)";
             _backupsInfo.Text =
                 $"{stats.Installs} install(s) · {size} · {FormatBytes(stats.Bytes)}"
+                + FreeSpaceText(root)
                 + (stats.Newest == DateTime.MinValue ? "" : $"\nNewest {stats.Newest.ToLocalTime():yyyy-MM-dd HH:mm}");
         }
         catch (Exception exception)
@@ -851,6 +938,25 @@ public partial class MainWindow
         }
 
         return new BackupStats(installs, files, bytes, newest, truncated);
+    }
+
+    private static string FreeSpaceText(string path)
+    {
+        try
+        {
+            string? volume = Path.GetPathRoot(Path.GetFullPath(path));
+            if (volume is null)
+            {
+                return "";
+            }
+
+            var drive = new DriveInfo(volume);
+            return drive.IsReady ? $" · {FormatBytes(drive.AvailableFreeSpace)} free" : "";
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
     }
 
     private static string FormatBytes(long bytes)

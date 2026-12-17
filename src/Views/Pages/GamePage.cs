@@ -15,6 +15,7 @@ public partial class MainWindow
 {
     private TextBox _gamePathBox = null!;
     private TextBlock _gameFolderInfo = null!;
+    private ContentControl _gamePreflightHost = null!;
     private TextBlock _gameInfo = null!;
     private Button _gameInstallButton = null!;
     private Button _gameLaunchButton = null!;
@@ -25,6 +26,7 @@ public partial class MainWindow
     private Button _gameBuildButton = null!;
     private StackPanel _gameCompatPanel = null!;
     private StackPanel _gamePluginsPanel = null!;
+    private TextBox _gameLogTail = null!;
 
     private TextBox _saveFolderBox = null!;
     private ComboBox _saveProfileCombo = null!;
@@ -85,6 +87,8 @@ public partial class MainWindow
             + "and keeps its config and log in the VIMM folder. "
             + "Game data and .asi files are never changed here.",
             true, 11.5));
+        _gamePreflightHost = new ContentControl();
+        gameBody.Children.Add(_gamePreflightHost);
         _gameInfo = Ui.Muted("Choose a game folder to detect the compatibility layer.", true, 11.5);
         gameBody.Children.Add(_gameInfo);
         var gameRow = new WrapPanel();
@@ -128,7 +132,25 @@ public partial class MainWindow
         pluginsBody.Children.Add(_gamePluginsPanel);
         root.Children.Add(pluginsCard);
 
+        var (logCard, logBody) = SectionCard("Loader log", "Bounded tail of the last run");
+        _gameLogTail = Ui.Readout("No run recorded yet.", 170);
+        logBody.Children.Add(_gameLogTail);
+        var logActions = new WrapPanel();
+        logActions.Children.Add(Spaced(Ui.Btn("Refresh", RefreshGameIntegration, "ghost chip")));
+        logActions.Children.Add(Spaced(Ui.Btn("Copy", CopyGameLog, "ghost chip",
+            "Copy the tail to the clipboard")));
+        logBody.Children.Add(logActions);
+        root.Children.Add(logCard);
+
         return PageScroller(root);
+    }
+
+    private void CopyGameLog()
+    {
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard && _gameLogTail is not null)
+        {
+            _ = clipboard.SetTextAsync(_gameLogTail.Text ?? "");
+        }
     }
 
     private async Task ChooseGameFolderAsync()
@@ -165,7 +187,24 @@ public partial class MainWindow
         _gameFolderInfo.Text = detection.Message;
     }
 
-    private void RefreshGameIntegration()
+    private sealed record GameIntegrationSnapshot(
+        GamePreflightReport Preflight,
+        bool Running,
+        GameBuildRecord? Build,
+        IReadOnlyList<ModGameCompatibility> Compatibility,
+        GameSessionRecord? LatestSession,
+        string LogTail);
+
+    private int _gameScan;
+
+    private void RefreshGameIntegration() =>
+        Ui.RunGuarded(this, "Game integration", RefreshGameIntegrationAsync);
+
+    /// <summary>
+    /// Reads loader, plugin, build and session state off the UI thread, then renders the result.
+    /// A newer refresh wins; an older scan can never overwrite fresher controls.
+    /// </summary>
+    private async Task RefreshGameIntegrationAsync()
     {
         if (_gameInfo is null || _gameInstallButton is null || _gameModeButton is null
             || _gameRemoveButton is null || _gameSafeModeButton is null || _gameOrderButton is null
@@ -174,6 +213,7 @@ public partial class MainWindow
             return;
         }
 
+        int scan = ++_gameScan;
         string path = GameFolder();
         if (_gamePathBox is not null && !_gamePathBox.IsFocused)
         {
@@ -189,79 +229,114 @@ public partial class MainWindow
                     : "That folder no longer exists.";
         }
 
-        AsiLoaderStatus status = _viewModel.GameLoaderStatus(path);
-        AsiConfig config = _viewModel.GameConfig(path);
-        IReadOnlyList<AsiPluginInfo> plugins = status.GameDetected
-            ? _viewModel.GamePlugins(path)
-            : Array.Empty<AsiPluginInfo>();
-        AsiLogSummary log = status.GameDetected
-            ? _viewModel.GameLogSummary(path)
-            : new AsiLogSummary(0, 0, "", Array.Empty<string>());
-        bool gameChanged = status.GameDetected && _viewModel.GameChangedSinceLastSession(path);
-
-        var lines = new List<string> { status.Message };
-        bool running = status.GameDetected && _viewModel.GameRunning(path);
-        if (status.GameDetected)
+        bool folderExists = path.Length > 0 && Directory.Exists(path);
+        GameIntegrationSnapshot snapshot;
+        try
         {
-            if (running)
+            snapshot = await Task.Run(() =>
+            {
+                GamePreflightReport preflight = _viewModel.GamePreflight(path);
+                AsiLoaderStatus status = preflight.Status;
+                bool running = status.GameDetected && _viewModel.GameRunning(path);
+                GameBuildRecord? build = status.GameDetected ? _viewModel.GameBuild(path) : null;
+                IReadOnlyList<ModGameCompatibility> compatibility = status.GameDetected
+                    ? _viewModel.GameCompatibility(path)
+                    : Array.Empty<ModGameCompatibility>();
+                GameSessionRecord? latest = folderExists
+                    ? _viewModel.GameSessions(path).FirstOrDefault()
+                    : null;
+                string logTail = status.GameDetected ? _viewModel.GameLoaderLog(path, 80) : "";
+                return new GameIntegrationSnapshot(preflight, running, build, compatibility, latest, logTail);
+            });
+        }
+        catch (Exception exception)
+        {
+            if (scan == _gameScan && _gameInfo is not null)
+            {
+                _gameInfo.Text = "Could not read game state: " + exception.Message;
+            }
+
+            return;
+        }
+
+        if (scan != _gameScan || _gameInfo is null)
+        {
+            return;
+        }
+
+        AsiLoaderStatus currentStatus = snapshot.Preflight.Status;
+        AsiConfig currentConfig = snapshot.Preflight.Config;
+        var lines = new List<string> { currentStatus.Message };
+        if (currentStatus.GameDetected)
+        {
+            if (snapshot.Running)
             {
                 lines.Add("Darner is running; loader files are locked until it closes.");
             }
 
             lines.Add(
-                $"{plugins.Count} plugin(s) · {plugins.Count(p => p.Enabled)} enabled · "
-                + $"{(config.SafeMode ? "safe mode" : config.ProbeMode ? "probe" : "loading")}");
-            if (log.Loaded > 0 || log.Failed > 0)
+                $"{snapshot.Preflight.Plugins.Count} plugin(s) · {snapshot.Preflight.Plugins.Count(p => p.Enabled)} enabled · "
+                + $"{(currentConfig.SafeMode ? "safe mode" : currentConfig.ProbeMode ? "probe" : "loading")}");
+            if (snapshot.Preflight.Log.Loaded > 0 || snapshot.Preflight.Log.Failed > 0)
             {
-                lines.Add($"Last log: {log.Loaded} loaded, {log.Failed} failed"
-                    + (log.LastFinished.Length == 0 ? "" : $" · {log.LastFinished}"));
+                lines.Add($"Last log: {snapshot.Preflight.Log.Loaded} loaded, {snapshot.Preflight.Log.Failed} failed"
+                    + (snapshot.Preflight.Log.LastFinished.Length == 0
+                        ? ""
+                        : $" · {snapshot.Preflight.Log.LastFinished}"));
             }
 
-            GameBuildRecord? build = _viewModel.GameBuild(path);
-            if (build is not null)
+            if (snapshot.Build is not null)
             {
-                lines.Add("Game build: " + (build.Label.Length > 0 ? build.Label : build.HashPrefix));
+                lines.Add("Game build: "
+                    + (snapshot.Build.Label.Length > 0 ? snapshot.Build.Label : snapshot.Build.HashPrefix));
             }
 
-            int mismatches = _viewModel.GameCompatibility(path).Count(item => item.State == "mismatch");
+            int mismatches = snapshot.Compatibility.Count(item => item.State == "mismatch");
             if (mismatches > 0)
             {
                 lines.Add($"⚠ {mismatches} mod(s) declare a different game version than this build.");
             }
 
-            if (gameChanged)
+            if (snapshot.Preflight.GameChangedSinceLastSession)
             {
                 lines.Add("⚠ The game executable changed since the last recorded session (possible update).");
             }
         }
 
-        if (path.Length > 0 && Directory.Exists(path))
+        if (snapshot.LatestSession is not null)
         {
-            GameSessionRecord? latest = _viewModel.GameSessions(path).FirstOrDefault();
-            if (latest is not null)
-            {
-                lines.Add($"Last change {latest.At}: {latest.Mode}");
-            }
+            lines.Add($"Last change {snapshot.LatestSession.At}: {snapshot.LatestSession.Mode}");
         }
 
         _gameInfo.Text = string.Join("\n", lines);
+        _gamePreflightHost.Content = Ui.Banner(
+            snapshot.Preflight.Ready ? "good" : currentStatus.GameDetected ? "warn" : "info",
+            snapshot.Preflight.Ready
+                ? "Ready"
+                : currentStatus.GameDetected ? "Loader changes are blocked" : "Game folder not detected",
+            snapshot.Preflight.Message);
+        _gameLogTail.Text = snapshot.LogTail.Length == 0
+            ? "No run recorded yet. Start the game once with the loader installed."
+            : snapshot.LogTail;
 
-        bool installed = status.LoaderPresent && status.LoaderMatches;
-        _gameLaunchButton.IsEnabled = status.GameDetected && !running;
-        _gameInstallButton.IsEnabled = status.GameDetected && !installed;
+        bool installed = currentStatus.LoaderPresent && currentStatus.LoaderMatches;
+        _gameLaunchButton.IsEnabled = currentStatus.GameDetected && !snapshot.Running;
+        _gameInstallButton.IsEnabled = currentStatus.GameDetected && !installed;
         _gameModeButton.IsEnabled = installed;
-        _gameModeButton.Content = status.ProbeMode ? "Probe only" : "Loading on";
-        _gameRemoveButton.IsEnabled = status.LoaderPresent || status.ConfigPresent;
+        _gameModeButton.Content = currentStatus.ProbeMode ? "Probe only" : "Loading on";
+        _gameRemoveButton.IsEnabled = currentStatus.LoaderPresent || currentStatus.ConfigPresent;
         _gameSafeModeButton.IsEnabled = installed;
-        _gameSafeModeButton.Content = config.SafeMode ? "Safe mode: on" : "Safe mode: off";
-        _gameOrderButton.IsEnabled = status.GameDetected;
-        _gameBuildButton.IsEnabled = status.GameDetected;
+        _gameSafeModeButton.Content = currentConfig.SafeMode ? "Safe mode: on" : "Safe mode: off";
+        _gameOrderButton.IsEnabled = currentStatus.GameDetected;
+        _gameBuildButton.IsEnabled = currentStatus.GameDetected;
 
-        RefreshGameCompatibility(path);
-        RefreshGamePlugins(path);
+        RenderGameCompatibility(snapshot.Build, snapshot.Compatibility);
+        RenderGamePlugins(snapshot.Preflight.Plugins);
     }
 
-    private void RefreshGameCompatibility(string path)
+    private void RenderGameCompatibility(
+        GameBuildRecord? build,
+        IReadOnlyList<ModGameCompatibility> rows)
     {
         if (_gameCompatPanel is null)
         {
@@ -269,9 +344,6 @@ public partial class MainWindow
         }
 
         Ui.Clear(_gameCompatPanel);
-        GameBuildRecord? build = path.Length > 0 && Directory.Exists(path)
-            ? _viewModel.GameBuild(path)
-            : null;
         if (build is null)
         {
             _gameCompatPanel.Children.Add(Ui.Muted(
@@ -285,7 +357,6 @@ public partial class MainWindow
             ("Fingerprint", build.HashPrefix),
         }));
 
-        var rows = _viewModel.GameCompatibility(path);
         if (rows.Count == 0)
         {
             _gameCompatPanel.Children.Add(Ui.Muted("No mod declares a game version yet.", true, 11));
@@ -318,7 +389,7 @@ public partial class MainWindow
         }
     }
 
-    private void RefreshGamePlugins(string path)
+    private void RenderGamePlugins(IReadOnlyList<AsiPluginInfo> plugins)
     {
         if (_gamePluginsPanel is null)
         {
@@ -326,9 +397,6 @@ public partial class MainWindow
         }
 
         Ui.Clear(_gamePluginsPanel);
-        IReadOnlyList<AsiPluginInfo> plugins = path.Length > 0 && Directory.Exists(path)
-            ? _viewModel.GamePlugins(path)
-            : Array.Empty<AsiPluginInfo>();
         if (plugins.Count == 0)
         {
             _gamePluginsPanel.Children.Add(Ui.Muted("No .asi plugins in this folder.", true, 11));
@@ -337,7 +405,7 @@ public partial class MainWindow
 
         foreach (AsiPluginInfo plugin in plugins.Take(30))
         {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
             row.Children.Add(Ui.Mono(plugin.FileName, true));
             Border badge = Ui.Badge(plugin.Enabled ? "Enabled" : "Disabled", plugin.Enabled ? "good" : "warn");
             badge.Margin = new Thickness(8, 0);
@@ -347,6 +415,16 @@ public partial class MainWindow
             size.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(size, 2);
             row.Children.Add(size);
+
+            AsiPluginInfo captured = plugin;
+            var move = Ui.HStack(4);
+            move.Margin = new Thickness(8, 0, 0, 0);
+            move.Children.Add(Ui.IconBtn("↑", () => Ui.RunGuarded(this, "Plugin order",
+                () => MovePluginAsync(captured, -1)), "Move earlier in the load order"));
+            move.Children.Add(Ui.IconBtn("↓", () => Ui.RunGuarded(this, "Plugin order",
+                () => MovePluginAsync(captured, 1)), "Move later in the load order"));
+            Grid.SetColumn(move, 3);
+            row.Children.Add(move);
             _gamePluginsPanel.Children.Add(row);
         }
 
@@ -608,6 +686,48 @@ public partial class MainWindow
         await Dialogs.Info(this, "VIMM loader log", tail);
     }
 
+    private async Task MovePluginAsync(AsiPluginInfo plugin, int delta)
+    {
+        string path = GameFolder();
+        List<string>? updated = await Task.Run(() =>
+        {
+            var names = _viewModel.GamePlugins(path).Select(item => item.FileName).ToList();
+            if (names.Count == 0)
+            {
+                return null;
+            }
+
+            var pinned = _viewModel.GameLoadOrder(path).ToList();
+            var effective = pinned.Where(name => names.Contains(name, StringComparer.OrdinalIgnoreCase))
+                .Concat(names.Where(name => !pinned.Contains(name, StringComparer.OrdinalIgnoreCase)))
+                .ToList();
+            int index = effective.FindIndex(name =>
+                string.Equals(name, plugin.FileName, StringComparison.OrdinalIgnoreCase));
+            int target = index + delta;
+            if (index < 0 || target < 0 || target >= effective.Count)
+            {
+                return null;
+            }
+
+            (effective[index], effective[target]) = (effective[target], effective[index]);
+            return effective;
+        });
+        if (updated is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => _viewModel.SaveGameLoadOrder(path, updated));
+            RefreshGameIntegration();
+        }
+        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
+        {
+            await Dialogs.Info(this, "Could not save the plugin order", exception.Message);
+        }
+    }
+
     // ------------------------------------------------------------------ saves
     private Control BuildGameSavesTab()
     {
@@ -689,7 +809,10 @@ public partial class MainWindow
 
     private bool _refreshingSaves;
 
-    private void RefreshSaves()
+    private void RefreshSaves() =>
+        Ui.RunGuarded(this, "Save backups", RefreshSavesAsync);
+
+    private async Task RefreshSavesAsync()
     {
         if (_saveListPanel is null || _saveInfo is null || _refreshingSaves)
         {
@@ -720,7 +843,27 @@ public partial class MainWindow
 
         Ui.Clear(_saveListPanel);
         string profileId = SelectedSaveProfileId();
-        IReadOnlyList<SaveBackupInfo> backups = _services.Manager.SaveGames.List(profileId);
+        _saveInfo.Text = "Reading save backups…";
+        IReadOnlyList<SaveBackupInfo> backups;
+        try
+        {
+            backups = await Task.Run(() => _services.Manager.SaveGames.List(profileId));
+        }
+        catch (Exception exception)
+        {
+            if (_saveInfo is not null)
+            {
+                _saveInfo.Text = "Could not list save backups: " + exception.Message;
+            }
+
+            return;
+        }
+
+        if (_saveListPanel is null || _saveInfo is null)
+        {
+            return;
+        }
+
         _saveInfo.Text = backups.Count == 0
             ? "No save backups for this profile yet."
             : $"{backups.Count} backup(s) · {FormatBytes(backups.Sum(backup => backup.Bytes))}";
@@ -847,7 +990,11 @@ public partial class MainWindow
         body.Children.Add(_sessionInfo);
         _sessionPanel = Ui.VStack(6);
         body.Children.Add(_sessionPanel);
-        body.Children.Add(Ui.Btn("Refresh", RefreshSessions, "ghost chip"));
+        var actions = new WrapPanel();
+        actions.Children.Add(Spaced(Ui.Btn("Refresh", RefreshSessions, "ghost chip")));
+        actions.Children.Add(Spaced(Ui.BusyBtn("Create diagnostics bundle", CreateDiagnosticsBundleAsync,
+            "soft chip", "Local ZIP of logs, session summaries and a redacted snapshot; nothing is uploaded")));
+        body.Children.Add(actions);
         root.Children.Add(card);
         return PageScroller(root);
     }

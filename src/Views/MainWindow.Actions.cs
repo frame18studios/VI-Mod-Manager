@@ -1003,7 +1003,7 @@ public partial class MainWindow
         {
             string? targetDir = await TargetDirOrWarnAsync(warn: false);
             BeginBusy($"Applying profile “{profile.Name}”…");
-            int applied = _viewModel.ApplyProfile(profile, targetDir);
+            int applied = await Task.Run(() => _viewModel.ApplyProfile(profile, targetDir));
             Settings.AppliedProfile = profile.Name;
             _services.Settings.Save();
             RefreshAll();
