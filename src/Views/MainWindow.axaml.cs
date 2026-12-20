@@ -263,12 +263,21 @@ public partial class MainWindow : Window
         brand.Children.Add(brandName);
 
         var versionBadge = Ui.Badge($"{AppInfo.DisplayVersion} · {AppInfo.Channel}", "accent");
-        versionBadge.Margin = new Thickness(0, 8, 0, 0);
-        versionBadge.HorizontalAlignment = HorizontalAlignment.Left;
+        versionBadge.VerticalAlignment = VerticalAlignment.Center;
+
+        var reload = Ui.IconBtn("↻",
+            () => Ui.RunGuarded(this, "Check for updates", CheckForAppUpdateAsync),
+            "Check for updates");
+        reload.Margin = new Thickness(8, 0, 0, 0);
+
+        var versionRow = Ui.HStack(0);
+        versionRow.Margin = new Thickness(0, 8, 0, 0);
+        versionRow.Children.Add(versionBadge);
+        versionRow.Children.Add(reload);
 
         var top = Ui.VStack(2);
         top.Children.Add(brand);
-        top.Children.Add(versionBadge);
+        top.Children.Add(versionRow);
         top.Children.Add(Ui.Rule(10, 2));
 
         // All eight destinations stay reachable on a short window: the link list scrolls while

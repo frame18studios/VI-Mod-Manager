@@ -2,9 +2,23 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace ViModManager.Core;
+
+/// <summary>The latest published release, read from the public releases API.</summary>
+public sealed record AppReleaseInfo(
+    string Tag,
+    string Version,
+    string PageUrl,
+    string ExeName,
+    string ExeUrl,
+    long ExeSize,
+    string? ChecksumsUrl);
 
 /// <summary>What a candidate executable actually is, before it replaces anything.</summary>
 public sealed record AppUpdateCandidate(
@@ -24,10 +38,11 @@ public sealed record AppUpdateSwapPlan(
     string Detail);
 
 /// <summary>
-/// Manual, verified update of the desktop EXE. It never downloads anything, never runs in the
-/// background and never touches the data root: settings, mods, profiles and backups live outside
-/// the executable, so a replaced build reads them unchanged. The running EXE is renamed first and
-/// kept as a rollback copy until the new build starts.
+/// Manual, verified update of the desktop EXE. Network access happens only when the caller asks
+/// for a check or download; nothing runs in the background and the data root is never touched:
+/// settings, mods, profiles and backups live outside the executable, so a replaced build reads
+/// them unchanged. The running EXE is renamed first and kept as a rollback copy until the new
+/// build starts.
 /// </summary>
 public static class AppUpdate
 {
@@ -214,6 +229,195 @@ public static class AppUpdate
         };
         Process.Start(start)?.Dispose();
         return script;
+    }
+
+    public const string LatestReleaseApi =
+        "https://api.github.com/repos/frame18studios/VI-Mod-Manager/releases/latest";
+
+    /// <summary>Reads tag, release page and the EXE/checksum assets from a GitHub release JSON.</summary>
+    public static AppReleaseInfo? ParseLatestRelease(string json)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            string tag = root.TryGetProperty("tag_name", out JsonElement tagElement)
+                ? tagElement.GetString() ?? ""
+                : "";
+            string page = root.TryGetProperty("html_url", out JsonElement pageElement)
+                ? pageElement.GetString() ?? ""
+                : "";
+
+            string exeName = "";
+            string exeUrl = "";
+            long exeSize = 0;
+            string? checksums = null;
+            if (root.TryGetProperty("assets", out JsonElement assets)
+                && assets.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement asset in assets.EnumerateArray())
+                {
+                    string name = asset.TryGetProperty("name", out JsonElement nameElement)
+                        ? nameElement.GetString() ?? ""
+                        : "";
+                    string url = asset.TryGetProperty("browser_download_url", out JsonElement urlElement)
+                        ? urlElement.GetString() ?? ""
+                        : "";
+                    long size = asset.TryGetProperty("size", out JsonElement sizeElement)
+                        && sizeElement.TryGetInt64(out long parsed)
+                        ? parsed
+                        : 0;
+
+                    if (string.Equals(name, ExeName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exeName = name;
+                        exeUrl = url;
+                        exeSize = size;
+                    }
+                    else if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksums = url;
+                    }
+                    else if (exeUrl.Length == 0 && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        exeName = name;
+                        exeUrl = url;
+                        exeSize = size;
+                    }
+                }
+            }
+
+            return exeUrl.Length == 0
+                ? null
+                : new AppReleaseInfo(tag, NormalizeVersion(tag), page, exeName, exeUrl, exeSize, checksums);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static string NormalizeVersion(string? value)
+    {
+        string text = (value ?? "").Trim().TrimStart('v', 'V');
+        int cut = text.IndexOfAny(new[] { '-', '+' });
+        return cut >= 0 ? text[..cut] : text;
+    }
+
+    /// <summary>True only when the latest version is strictly newer than the current one.</summary>
+    public static bool IsNewerVersion(string current, string latest)
+    {
+        string left = NormalizeVersion(current);
+        string right = NormalizeVersion(latest);
+        if (right.Length == 0)
+        {
+            return false;
+        }
+
+        if (left.Length == 0)
+        {
+            return true;
+        }
+
+        string[] leftParts = left.Split('.');
+        string[] rightParts = right.Split('.');
+        int count = Math.Max(leftParts.Length, rightParts.Length);
+        for (int index = 0; index < count; index++)
+        {
+            int a = index < leftParts.Length && int.TryParse(leftParts[index], out int parsedLeft)
+                ? parsedLeft
+                : 0;
+            int b = index < rightParts.Length && int.TryParse(rightParts[index], out int parsedRight)
+                ? parsedRight
+                : 0;
+            if (a != b)
+            {
+                return b > a;
+            }
+        }
+
+        return false;
+    }
+
+    public static async Task<AppReleaseInfo?> FetchLatestAsync(CancellationToken token = default)
+    {
+        using HttpClient client = CreateClient();
+        using var response = await client.GetAsync(LatestReleaseApi, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        string json = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+        return ParseLatestRelease(json);
+    }
+
+    /// <summary>
+    /// Downloads the release EXE and its checksum file into <paramref name="folder"/>, verifies
+    /// SHA-256 and only then moves it into place. A mismatch deletes the partial file.
+    /// </summary>
+    public static async Task<string> DownloadAndVerifyAsync(
+        AppReleaseInfo release,
+        string folder,
+        IProgress<long>? progress = null,
+        CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(release.ChecksumsUrl))
+        {
+            throw new InvalidOperationException(
+                "This release has no SHA256SUMS.txt, so the download cannot be verified.");
+        }
+
+        Directory.CreateDirectory(folder);
+        using HttpClient client = CreateClient();
+        string checksumText = await client.GetStringAsync(release.ChecksumsUrl, token).ConfigureAwait(false);
+        string expected = HashFor(checksumText, release.ExeName)
+            ?? throw new InvalidOperationException(
+                "The release checksum file does not list " + release.ExeName + ".");
+
+        string destination = Path.Combine(folder, release.ExeName);
+        string partial = destination + ".part";
+        using (var response = await client
+                   .GetAsync(release.ExeUrl, HttpCompletionOption.ResponseHeadersRead, token)
+                   .ConfigureAwait(false))
+        {
+            response.EnsureSuccessStatusCode();
+            await using Stream source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var target = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None);
+            byte[] buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+            {
+                await target.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                total += read;
+                progress?.Report(total);
+            }
+        }
+
+        string actual = Hashing.Sha256File(partial);
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(partial);
+            throw new InvalidDataException(
+                "The downloaded update does not match the published SHA-256 and was deleted.");
+        }
+
+        if (File.Exists(destination))
+        {
+            File.Delete(destination);
+        }
+
+        File.Move(partial, destination);
+        return destination;
+    }
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VI-Mod-Manager");
+        return client;
     }
 
     /// <summary>Reads a SHA256SUMS-style file and returns the hash for a file name, if listed.</summary>
