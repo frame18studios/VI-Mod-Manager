@@ -4,18 +4,18 @@
   <!-- ============================================================ typography -->
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource BgBrush}" />
-    <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontBody}" />
   </Style>
 
   <Style Selector="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-    <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
     <Setter Property="LineHeight" Value="{DynamicResource FontBodyLine}" />
   </Style>
 
   <Style Selector="TextBlock.display">
-    <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontDisplay}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontDisplayLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -23,7 +23,7 @@
   </Style>
 
   <Style Selector="TextBlock.h1">
-    <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontH1}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH1Line}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -31,7 +31,7 @@
   </Style>
 
   <Style Selector="TextBlock.h2">
-    <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontH2}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH2Line}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -59,7 +59,7 @@
   </Style>
 
   <Style Selector="TextBlock.stat">
-    <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontStat}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontStatLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -79,7 +79,7 @@
   </Style>
 
   <Style Selector="TextBlock.tag">
-    <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontCaption}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontCaptionLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -348,7 +348,7 @@
 
   <!-- =============================================================== buttons -->
   <Style Selector="Button">
-    <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
     <Setter Property="FontSize" Value="{DynamicResource FontBody}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
