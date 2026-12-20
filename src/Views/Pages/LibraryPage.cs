@@ -333,11 +333,15 @@ public partial class MainWindow
         var errors = new List<string>();
         int deployed = 0;
         BeginBusy($"Deploying {mods.Count} mod(s)…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
-            foreach (ModRecord mod in mods)
+            for (int index = 0; index < mods.Count; index++)
             {
-                _busyText.Text = $"Deploying {mod.Name}…";
+                ModRecord mod = mods[index];
+                _busyText.Text = $"Deploying {index + 1}/{mods.Count}: {mod.Name}…";
+                _busyBar.Value = index * 100.0 / mods.Count;
                 try
                 {
                     await _viewModel.DeployAsync(mod, targetDir);

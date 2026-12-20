@@ -72,6 +72,8 @@ public partial class MainWindow
         var notes = new List<string>();
         var failedPaths = new List<string>();
         BeginBusy(paths.Count == 1 ? "Importing mod…" : $"Importing {paths.Count} items…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
             for (int index = 0; index < paths.Count; index++)
@@ -79,6 +81,7 @@ public partial class MainWindow
                 string path = paths[index];
                 string display = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
                 _busyText.Text = $"Importing {index + 1}/{paths.Count}: {display}";
+                _busyBar.Value = index * 100.0 / paths.Count;
 
                 if (OivPackage.IsOiv(path))
                 {
@@ -635,12 +638,17 @@ public partial class MainWindow
 
         int restored = 0;
         var errors = new List<string>();
-        BeginBusy($"Unloading {loaded.Count} package(s)…");
+        BeginBusy($"Unloading {loaded.Count} mod(s)…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
         try
         {
+            int done = 0;
             foreach (var mod in loaded.AsEnumerable().Reverse())
             {
-                _busyText.Text = $"Unloading {mod.Name}…";
+                _busyText.Text = $"Unloading {done + 1}/{loaded.Count}: {mod.Name}…";
+                _busyBar.Value = done * 100.0 / loaded.Count;
+                done++;
                 try
                 {
                     restored += await _viewModel.UnloadAsync(mod, targetDir);
