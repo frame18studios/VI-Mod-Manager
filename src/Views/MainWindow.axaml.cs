@@ -206,7 +206,7 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------------ shell
     private void BuildUi()
     {
-        RootGrid.ColumnDefinitions = new ColumnDefinitions("278,*");
+        RootGrid.ColumnDefinitions = new ColumnDefinitions("300,*");
 
         Border sidebar = BuildSidebar();
         sidebar.Margin = new Thickness(16, 16, 0, 16);
@@ -253,7 +253,7 @@ public partial class MainWindow : Window
 
     private Border BuildSidebar()
     {
-        var brandName = Ui.Text("VI Mod Manager", null, false, 15.5, FontWeight.Bold);
+        var brandName = Ui.Text("VI Mod Manager", null, true, 22, FontWeight.Bold);
         brandName.VerticalAlignment = VerticalAlignment.Center;
 
         var brand = Ui.HStack(11);

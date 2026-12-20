@@ -42,14 +42,44 @@ public static class ThemeManager
     public const double MaxFontSize = 16d;
 
     /// <summary>
-    /// Global multiplier applied to every published type token. It lifts the whole interface
-    /// (body, headings, captions, mono) without changing the saved text-size setting, so an
-    /// existing settings file also gets the larger text.
+    /// Explicit size curve: a source style basis (8-36) maps to a larger, hand-tuned basis. A table
+    /// is used instead of a multiplier so small text gets proportionally more lift while headings
+    /// keep their own sizes.
     /// </summary>
-    public const double UiScale = 1.2;
+    private static readonly (double Basis, double Size)[] TypeAnchors =
+    {
+        (8, 10.5), (10, 12.5), (11, 13.5), (12, 14.5), (13, 15.5), (14, 16.5),
+        (15, 18), (16, 19), (18, 21.5), (20, 24), (22, 26.5), (24, 29),
+        (26, 31.5), (29, 35), (31, 37.5), (36, 43),
+    };
+
+    /// <summary>Hand-tuned display size for a source style basis.</summary>
+    public static double RemapBasis(double basis)
+    {
+        if (basis <= TypeAnchors[0].Basis)
+        {
+            return TypeAnchors[0].Size;
+        }
+
+        for (int index = 1; index < TypeAnchors.Length; index++)
+        {
+            if (basis > TypeAnchors[index].Basis)
+            {
+                continue;
+            }
+
+            var (fromBasis, fromSize) = TypeAnchors[index - 1];
+            var (toBasis, toSize) = TypeAnchors[index];
+            double t = (basis - fromBasis) / (toBasis - fromBasis);
+            return Math.Round((fromSize + (toSize - fromSize) * t) * 2d) / 2d;
+        }
+
+        return TypeAnchors[^1].Size;
+    }
 
     /// <summary>Resulting body text size for the slider value, used by the settings label.</summary>
-    public static double EffectiveBodySize(double fontSize) => ScaleFont(13, fontSize) * UiScale;
+    public static double EffectiveBodySize(double fontSize) =>
+        Math.Round(RemapBasis(13) * ScaleFor(fontSize) * 2d) / 2d;
 
     private static byte Alpha(double alpha) => (byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255);
 
@@ -79,7 +109,7 @@ public static class ThemeManager
         }
 
         double scale = ScaleFor(fontSize);
-        double Scaled(double basis) => Math.Round(basis * scale * UiScale * 2d) / 2d;
+        double Scaled(double basis) => Math.Round(RemapBasis(basis) * scale * 2d) / 2d;
 
         SetToken(app, "FontDisplay", Scaled(29));
         SetToken(app, "FontDisplayLine", Scaled(44));
@@ -104,7 +134,7 @@ public static class ThemeManager
         for (double basis = 8; basis <= 36; basis += 0.5)
         {
             SetToken(app, FontSizeKey(basis), Scaled(basis));
-            SetToken(app, LineHeightKey(basis), Math.Round(basis * scale * UiScale * 1.52 * 2d) / 2d);
+            SetToken(app, LineHeightKey(basis), Math.Round(RemapBasis(basis) * scale * 1.52 * 2d) / 2d);
         }
     }
 

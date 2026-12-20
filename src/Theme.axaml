@@ -72,7 +72,7 @@
   </Style>
 
   <Style Selector="TextBlock.mono">
-    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/JetBrainsMono#JetBrains Mono" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/AzeretMono#Azeret Mono" />
     <Setter Property="FontSize" Value="{DynamicResource FontMono}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontMonoLine}" />
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
@@ -80,7 +80,7 @@
 
   <!-- Long-form reading text: descriptions, dialog messages. Code, paths and hashes stay mono. -->
   <Style Selector="TextBlock.prose">
-    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/Lora#Lora" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CrimsonPro#Crimson Pro" />
     <Setter Property="FontSize" Value="{DynamicResource FontSize_14}" />
     <Setter Property="LineHeight" Value="{DynamicResource LineHeight_14}" />
   </Style>
@@ -633,7 +633,7 @@
   <Style Selector="TextBox.readout">
     <Setter Property="Background" Value="{DynamicResource InsetBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
-    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/JetBrainsMono#JetBrains Mono" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/AzeretMono#Azeret Mono" />
     <Setter Property="FontSize" Value="{DynamicResource FontMono}" />
     <Setter Property="CornerRadius" Value="{DynamicResource CardRadius}" />
     <Setter Property="Padding" Value="16" />

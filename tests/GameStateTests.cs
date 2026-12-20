@@ -339,10 +339,24 @@ public sealed class ThemeScaleTests
     }
 
     [Fact]
-    public void EffectiveBodySizeAppliesTheUiScale()
+    public void EffectiveBodySizeUsesTheRemappedBodySize()
     {
-        Assert.Equal(13 * ThemeManager.UiScale, ThemeManager.EffectiveBodySize(13), 3);
+        Assert.True(ThemeManager.EffectiveBodySize(13) > 13);
         Assert.True(ThemeManager.EffectiveBodySize(16) > ThemeManager.EffectiveBodySize(13));
+    }
+
+    [Fact]
+    public void RemapBasisIsMonotonicAndLiftsSmallText()
+    {
+        Assert.True(ThemeManager.RemapBasis(10.5) > 10.5);
+        Assert.True(ThemeManager.RemapBasis(29) > 29);
+        double previous = 0;
+        for (double basis = 8; basis <= 36; basis += 0.5)
+        {
+            double size = ThemeManager.RemapBasis(basis);
+            Assert.True(size >= previous, $"{size} < {previous} at {basis}");
+            previous = size;
+        }
     }
 
     [Fact]
