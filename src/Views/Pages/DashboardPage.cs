@@ -295,25 +295,20 @@ public partial class MainWindow
         }
 
         Ui.Clear(_homeChecklist);
-        string target = Settings.TargetPath.Trim();
-        bool targetReady = target.Length > 0 && Directory.Exists(target);
         string game = GameFolder();
         bool gameReady = game.Length > 0 && Directory.Exists(game);
         int modCount = _viewModel.Mods.Count;
 
-        if (targetReady && gameReady && modCount > 0)
+        if (gameReady && modCount > 0)
         {
             _homeChecklistCard.IsVisible = false;
             return;
         }
 
         _homeChecklistCard.IsVisible = true;
-        AddChecklistRow("Target folder", targetReady,
-            targetReady ? target : "Choose where deployed files go.",
-            "Choose…", () => Go(Pages.Target));
         AddChecklistRow("Game folder", gameReady,
-            gameReady ? game : "Optional: needed for loader, launch and save tools.",
-            "Set up…", () => GoTab(Pages.Game, Tabs.GameIntegration));
+            gameReady ? game : "Choose the folder the game and mods live in.",
+            "Choose…", () => GoTab(Pages.Game, Tabs.GameIntegration));
         AddChecklistRow("First mod", modCount > 0,
             modCount > 0 ? $"{modCount} mod(s) in the library." : "Import a package, folder or link.",
             "Add mods…", () => Ui.RunGuarded(this, "Add mods", ShowAddModsAsync));

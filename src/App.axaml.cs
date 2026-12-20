@@ -86,6 +86,14 @@ public partial class App : Application
             }
 
             ThemeManager.Apply(services.Settings.Current);
+            if (string.IsNullOrWhiteSpace(services.Settings.Current.TargetPath)
+                && !string.IsNullOrWhiteSpace(services.Settings.Current.GamePath))
+            {
+                // Older builds kept these apart; with one folder the target follows the game.
+                services.Settings.Current.TargetPath = services.Settings.Current.GamePath;
+                services.Settings.Save();
+            }
+
             LogFont("body", "avares://ViModManager/Assets/Fonts/GeneralSans#General Sans");
             LogFont("display", "avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk");
             LogFont("page", "avares://ViModManager/Assets/Fonts/Zodiak#Zodiak");

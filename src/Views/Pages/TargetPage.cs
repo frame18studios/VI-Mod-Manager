@@ -33,35 +33,27 @@ public partial class MainWindow
     {
         var root = Ui.VStack(14);
 
-        var (card, body) = SectionCard("Target path");
-        var row = Ui.VStack(8);
-        _targetPath = Ui.Field("Path to the deployment folder");
-        row.Children.Add(_targetPath);
+        var (card, body) = SectionCard("Deploying into", "The game folder is the only folder to choose");
+        _targetPath = Ui.Field("Game folder");
+        _targetPath.IsReadOnly = true;
+        body.Children.Add(_targetPath);
 
         var buttons = new WrapPanel();
-        buttons.Children.Add(Spaced(Ui.BusyBtn("Browse", ChooseTargetAsync, "ghost chip")));
-        buttons.Children.Add(Spaced(Ui.Btn("Save", SaveTarget, "primary chip")));
-        buttons.Children.Add(Spaced(Ui.Btn("Rescan", RescanTarget, "ghost chip")));
         buttons.Children.Add(Spaced(Ui.Btn("Open",
             () => RevealInExplorer(_services.Settings.Current.TargetPath.Trim()),
-            "soft chip", "Open the target folder in File Explorer")));
-        row.Children.Add(buttons);
-
-        body.Children.Add(row);
+            "soft chip", "Open the folder in File Explorer")));
+        buttons.Children.Add(Spaced(Ui.Btn("Rescan", RescanTarget, "ghost chip")));
+        buttons.Children.Add(Spaced(Ui.Btn("Change game folder",
+            () => GoTab(Pages.Game, Tabs.GameIntegration), "ghost chip")));
+        body.Children.Add(buttons);
 
         _targetInfo = Ui.Muted("No folder scanned yet.", true);
         body.Children.Add(_targetInfo);
 
         body.Children.Add(Ui.Muted(
-            "Choose a local folder you control. Deployments work with loose files; opaque containers are left unchanged.",
+            "Deployed files and the game live in the same folder. Opaque containers are left unchanged.",
             false, 10.5));
         root.Children.Add(card);
-
-        var (savedCard, savedBody) = SectionCard("Saved folders");
-        savedBody.Children.Add(Ui.Muted("Switch between folders you have saved. Paths stay on this computer.", false, 10.5));
-        _savedTargetsPanel = Ui.VStack(6);
-        savedBody.Children.Add(_savedTargetsPanel);
-        root.Children.Add(savedCard);
 
         var contentsBody = Ui.VStack(10);
         contentsBody.Children.Add(Ui.SectionHeader("Directory preview"));

@@ -364,6 +364,9 @@ public partial class MainWindow
         Settings.LauncherPath = launcher;
         if (path.Length > 0)
         {
+            // One folder for the game and the deployed mods; there is no separate target to pick.
+            Settings.TargetPath = path;
+            Settings.RememberTarget(path);
             Settings.RememberGameFolder(path);
         }
 
@@ -656,13 +659,7 @@ public partial class MainWindow
             return;
         }
 
-        var useTarget = Ui.Btn("Use target for game", () =>
-        {
-            _gamePathBox.Text = target;
-            SaveGameFolder();
-        }, "soft chip", "Set the game folder to the deploy target");
-
-        var useGame = Ui.Btn("Use game for target", () =>
+        var useGame = Ui.Btn("Use game folder for deploy", () =>
         {
             Settings.TargetPath = gamePath;
             Settings.RememberTarget(gamePath);
@@ -672,17 +669,14 @@ public partial class MainWindow
             RefreshShellState();
             RefreshGameIntegration();
             Notify("Deploy target set to the game folder.", "good");
-        }, "ghost chip", "Deploy mods into the game folder");
+        }, "soft chip", "Deploy mods into the game folder");
 
-        var alignActions = Ui.HStack(6);
-        alignActions.Children.Add(useTarget);
-        alignActions.Children.Add(useGame);
         _gameFolderMismatch.Content = Ui.Banner(
             "warn",
             "Game folder differs from the deploy target",
             "Deployed mod files go to the target folder. The game only sees them when that folder is "
             + "where the game loads mods from, or after you copy them across.",
-            alignActions);
+            useGame);
     }
 
     private static bool IsSameFolder(string first, string second) =>

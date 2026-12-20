@@ -57,25 +57,7 @@ public partial class MainWindow
             "Local only",
             "No account, no telemetry and no background network. Everything is stored on this computer."));
 
-        var targetBox = Ui.Field("Path to the mod deployment folder", Settings.TargetPath);
-        var targetBrowse = Ui.BusyBtn("Browse…", async () =>
-        {
-            if (await PickFolderAsync("Select a target folder") is { } chosen)
-            {
-                targetBox.Text = chosen;
-            }
-        }, "ghost chip");
-        targetBrowse.Margin = new Thickness(8, 0, 0, 0);
-        var targetRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        targetRow.Children.Add(targetBox);
-        Grid.SetColumn(targetBrowse, 1);
-        targetRow.Children.Add(targetBrowse);
-        body.Children.Add(Ui.FormField(
-            "Target folder",
-            "Where deployed mod files go. You can change it later on the Target page.",
-            targetRow));
-
-        var gameBox = Ui.Field("Optional: the game folder", Settings.GamePath);
+        var gameBox = Ui.Field("The game folder", Settings.GamePath);
         var gameInfo = Ui.Muted("", true, 11);
         var gameBrowse = Ui.BusyBtn("Browse…", async () =>
         {
@@ -91,18 +73,25 @@ public partial class MainWindow
             gameInfo.Text = detection.Message;
         }, "soft chip", "Check the typed folder for a supported game");
         gameDetect.Margin = new Thickness(8, 0, 0, 0);
+        var launcherBox = Ui.Field("Optional: launcher executable", Settings.LauncherPath);
         var gameRunning = Ui.BusyBtn("Use running", async () =>
         {
-            string? folder = await Task.Run(() => _viewModel.RunningGameFolder());
-            if (folder is null)
+            string? executable = await Task.Run(() => _viewModel.RunningGameExecutable());
+            if (executable is null)
             {
                 gameInfo.Text = "No running game or launcher was found.";
                 return;
             }
 
-            gameBox.Text = folder;
-            gameInfo.Text = "Detected from a running process: " + folder;
-        }, "ghost chip", "Fill the game folder from a running game");
+            string? folder = System.IO.Path.GetDirectoryName(executable);
+            if (folder is not null)
+            {
+                gameBox.Text = folder;
+            }
+
+            launcherBox.Text = executable;
+            gameInfo.Text = "Detected from a running process: " + executable;
+        }, "ghost chip", "Fill the game folder and launcher from a running game");
         gameRunning.Margin = new Thickness(8, 0, 0, 0);
         var gameRow = Ui.VStack(8);
         gameRow.Children.Add(gameBox);
@@ -113,9 +102,36 @@ public partial class MainWindow
         gameRow.Children.Add(gameButtons);
         body.Children.Add(Ui.FormField(
             "Game folder",
-            "Optional. Used for the loader, launch and session tools on the Game page.",
+            "Where the game lives. Deployed mod files go here too.",
             gameRow));
         body.Children.Add(gameInfo);
+
+        var launcherPick = Ui.BusyBtn("Pick EXE…", async () =>
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Choose the launcher executable",
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("Windows executables") { Patterns = new[] { "*.exe" } },
+                },
+            });
+            string? picked = files.Count == 0 ? null : files[0].TryGetLocalPath();
+            if (picked is not null)
+            {
+                launcherBox.Text = picked;
+            }
+        }, "ghost chip");
+        var launcherRow = Ui.VStack(8);
+        launcherRow.Children.Add(launcherBox);
+        var launcherButtons = new WrapPanel();
+        launcherButtons.Children.Add(Spaced(launcherPick));
+        launcherRow.Children.Add(launcherButtons);
+        body.Children.Add(Ui.FormField(
+            "Launcher path",
+            "Optional. The EXE you start the game with; it can be outside the game folder.",
+            launcherRow));
 
         var presetNames = ThemeManager.Presets.Select(preset => preset.Name).ToList();
         var presetDrop = Ui.Drop(
@@ -146,37 +162,37 @@ public partial class MainWindow
 
         var finish = Ui.Btn("Finish setup", () =>
         {
-            string target = targetBox.Text?.Trim() ?? "";
-            if (target.Length == 0)
-            {
-                error.Text = "Choose a target folder, or skip for now.";
-                targetBox.Focus();
-                return;
-            }
-
-            if (!System.IO.Directory.Exists(target))
-            {
-                error.Text = "That target folder does not exist.";
-                targetBox.Focus();
-                return;
-            }
-
             string game = gameBox.Text?.Trim() ?? "";
-            if (game.Length > 0 && !System.IO.Directory.Exists(game))
+            if (game.Length == 0)
+            {
+                error.Text = "Choose the game folder, or skip for now.";
+                gameBox.Focus();
+                return;
+            }
+
+            if (!System.IO.Directory.Exists(game))
             {
                 error.Text = "That game folder does not exist.";
                 gameBox.Focus();
                 return;
             }
 
-            Settings.TargetPath = target;
-            Settings.RememberTarget(target);
-            Settings.GamePath = game;
-            if (game.Length > 0)
+            string launcher = launcherBox.Text?.Trim() ?? "";
+            if (launcher.Length > 0
+                && (!System.IO.File.Exists(launcher)
+                    || !string.Equals(System.IO.Path.GetExtension(launcher), ".exe",
+                        StringComparison.OrdinalIgnoreCase)))
             {
-                Settings.RememberGameFolder(game);
+                error.Text = "The launcher must be an existing .exe file.";
+                launcherBox.Focus();
+                return;
             }
 
+            Settings.GamePath = game;
+            Settings.LauncherPath = launcher;
+            Settings.TargetPath = game;
+            Settings.RememberTarget(game);
+            Settings.RememberGameFolder(game);
             Settings.FirstRunCompleted = true;
             _services.Settings.Save();
             dialog.Close();
@@ -209,7 +225,7 @@ public partial class MainWindow
                 dialog.Close();
             }
         };
-        dialog.Opened += (_, _) => targetBox.Focus();
+        dialog.Opened += (_, _) => gameBox.Focus();
         await dialog.ShowDialog(this);
     }
 }
