@@ -34,7 +34,16 @@
     <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontH2}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH2Line}" />
-    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <!-- Page titles in the top header only (Home, Library, Game ...); the sidebar keeps the UI font. -->
+  <Style Selector="TextBlock.page-title">
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/Zodiak#Zodiak" />
+    <Setter Property="FontSize" Value="{DynamicResource FontDisplay}" />
+    <Setter Property="LineHeight" Value="{DynamicResource FontDisplayLine}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="LetterSpacing" Value="0" />
   </Style>
 
   <Style Selector="TextBlock.kicker">

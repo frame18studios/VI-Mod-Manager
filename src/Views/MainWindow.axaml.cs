@@ -382,7 +382,7 @@ public partial class MainWindow : Window
     private Control BuildHeader()
     {
         var titles = Ui.VStack(2);
-        _pageTitle = Ui.Text(Sections[0].Title, "display", true);
+        _pageTitle = Ui.Text(Sections[0].Title, "page-title", true);
         _subtitleText = Ui.Muted(Sections[0].Subtitle, true, 12);
         titles.Children.Add(_pageTitle);
         titles.Children.Add(_subtitleText);
