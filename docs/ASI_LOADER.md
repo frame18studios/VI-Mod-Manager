@@ -104,20 +104,20 @@ error. Nothing is uploaded.
 
 ## Manager integration
 
-The Game page (Integration tab) detects `darner.exe` and reports `winmm.dll` as the host. The game folder is separate from the deploy target:
+The Game page (Integration tab) accepts any folder that contains the game or its launcher. It lists the top-level executables, uses one as the launch executable, and resolves the loader host DLL from the executable's PE import table against a safe allowlist (`winmm.dll` first, then `dinput8.dll`, `dsound.dll`, `version.dll`, `xinput*.dll`, `dxgi.dll` and similar), preferring an existing VIMM loader under any known host. The game folder is separate from the deploy target:
 
-- **Install loader** writes the host alias (`winmm.dll`) and `VIMM\VIMM.ini` with `enabled=0`. It
-  refuses to overwrite a foreign `winmm.dll` or a `VIMM\VIMM.ini` containing keys the app did not
+- **Install loader** writes the resolved host alias (for example `winmm.dll`) and `VIMM\VIMM.ini` with `enabled=0`. It
+  refuses to overwrite a foreign host DLL or a `VIMM\VIMM.ini` containing keys the app did not
   write. If the installed loader is a different VIMM build (any PE image exporting
   `VIMM_LoadPlugins`, so older releases qualify), it is replaced with the bundled build. A
   `VIMM.dll` left beside the game by an older install is deleted when it is ours and kept when it is
-  not. Installation is blocked while Darner runs from the folder.
+  not. Installation is blocked while a process runs from the folder.
 - **Probe only / Loading on** rewrites only the `enabled` key, after a confirmation that loading
-  runs native `.asi` code inside Darner.
+  runs native `.asi` code inside the game.
 - **Remove** deletes the host alias when it is a VIMM loader (the bundled build or a PE image
   exporting `VIMM_LoadPlugins`), plus a legacy `VIMM.dll` of ours, and the config only when it
   contains just this app's keys. `.asi` files and the `VIMM` folder stay.
-- **Folder layout:** the only file written beside the game is the host alias (`winmm.dll`).
+- **Folder layout:** the only file written beside the game is the host alias.
   Everything else — config, log, and the manager's own `data`, `mods` and `backups` folders — lives
   under `VIMM`, so a portable copy in the game folder never adds folders to the game itself.
 - **View log** shows the last 60 lines of the loader log for that folder.
@@ -128,14 +128,16 @@ or removing the loader is preflighted: the folder must be writable and the game 
 running (the manager refuses and never kills a process). Each change appends a local record to
 `data/game-sessions.json` (newest 100), shown on the Game page (Sessions tab).
 
-The Game page (Integration tab) also lists the found `.asi` files (enabled and `.asi.disabled`), summarizes the last
+The Game page (Integration tab) also lists plugins from the game root and its `mods`/`plugins`
+subfolders (enabled and `.asi.disabled`), summarizes the last
 loader log run (loaded/failed) with a bounded copyable tail, edits `safe_mode` and `delay_ms`, pins a load order
 (`VIMM\asi-load-order.txt`), and shows the session history on its own tab. A fingerprint of the game executable
 (length, write time, capped SHA-256) is recorded with each session; a later change is reported as a
 possible game update. Launching the game is an explicit, confirmed action and is never automatic.
 
-The plugin list shows each `.asi` file with its enabled state, size, version metadata, SHA-256, the
-deployed mod that provides it (when one does) and any failure recorded in the last loader run.
+The plugin list shows each plugin with its enabled state, folder, size, version metadata, SHA-256, the
+deployed mod that provides it (when one does), a manifest summary and any failure recorded in the last
+loader run.
 Enable/disable renames only between `.asi` and `.asi.disabled` (refused while the game runs), and
 failed plugins can be disabled in one confirmed step. A readiness checklist summarizes the folder,
 loader, mode, plugins, last run, save folder and build label, and warns when the deploy target and
