@@ -190,6 +190,11 @@ public partial class MainWindow
         _gamePluginFilter = Ui.Search("Filter plugins…", _ => RenderGamePlugins(_gamePlugins, _gameLastLog));
         _gamePluginFilter.Margin = new Thickness(0, 0, 0, 8);
         pluginsBody.Children.Add(_gamePluginFilter);
+        var pluginActions = new WrapPanel();
+        pluginActions.Margin = new Thickness(0, 0, 0, 8);
+        pluginActions.Children.Add(Ui.BusyBtn("Pin order from mods", AlignPluginOrderAsync, "ghost chip",
+            "Use the mod load order to pin the plugin load order (same folder only)"));
+        pluginsBody.Children.Add(pluginActions);
         _gamePluginsPanel = Ui.VStack(6);
         pluginsBody.Children.Add(_gamePluginsPanel);
         root.Children.Add(pluginsCard);
@@ -746,6 +751,73 @@ public partial class MainWindow
         }
 
         return "";
+    }
+
+    /// <summary>
+    /// Suggests a pinned plugin order from the mod load order. Only file names are written; nothing
+    /// is enabled, disabled or loaded, and it is limited to a game folder that is the deploy target.
+    /// </summary>
+    private async Task AlignPluginOrderAsync()
+    {
+        string path = GameFolder();
+        string target = Settings.TargetPath.Trim();
+        bool aligned = path.Length > 0 && target.Length > 0
+            && string.Equals(Path.TrimEndingDirectorySeparator(path),
+                Path.TrimEndingDirectorySeparator(target), StringComparison.OrdinalIgnoreCase);
+        if (!aligned)
+        {
+            await Dialogs.Info(this, "Pin plugin order",
+                "The game folder and the deploy target must be the same folder, because plugin "
+                + "provenance comes from the deployed files.");
+            return;
+        }
+
+        var plugins = _viewModel.GamePlugins(path)
+            .Select(plugin => plugin.FileName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<string>();
+        foreach (ModRecord mod in _viewModel.LoadOrder)
+        {
+            foreach (InstalledFile file in mod.InstalledFiles)
+            {
+                string name = Path.GetFileName(file.Destination);
+                if (plugins.Contains(name) && !ordered.Contains(name, StringComparer.OrdinalIgnoreCase))
+                {
+                    ordered.Add(name);
+                }
+            }
+        }
+
+        if (ordered.Count == 0)
+        {
+            await Dialogs.Info(this, "Pin plugin order",
+                "No deployed plugin maps to a mod in the load order.");
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Pin plugin order",
+            $"Pin {ordered.Count} plugin(s) in this order?\n\n"
+            + string.Join("\n", ordered.Take(12))
+            + (ordered.Count > 12 ? $"\n+{ordered.Count - 12} more" : "")
+            + "\n\nUnlisted plugins keep loading after these, alphabetically. "
+            + "Nothing is enabled or disabled.",
+            "Pin order");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => _viewModel.SaveGameLoadOrder(path, ordered));
+            RefreshGameIntegration();
+            Notify("Plugin order pinned from the mod load order.", "good");
+        }
+        catch (Exception exception) when (
+            exception is PackageException or IOException or UnauthorizedAccessException)
+        {
+            await Dialogs.Info(this, "Could not pin the plugin order", exception.Message);
+        }
     }
 
     private async Task SetPluginEnabledAsync(AsiPluginInfo plugin, bool enabled)
