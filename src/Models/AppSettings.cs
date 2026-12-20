@@ -60,6 +60,29 @@ public sealed class AppSettings
     public int LastPage { get; set; }
     /// <summary>Optional game install folder chosen during first-run setup (local only).</summary>
     public string GamePath { get; set; } = "";
+
+    /// <summary>Recently used game folders, most recent first; local paths only.</summary>
+    public List<string> SavedGameFolders { get; set; } = new();
+
+    public void RememberGameFolder(string folder)
+    {
+        string trimmed = (folder ?? "").Trim();
+        if (trimmed.Length == 0)
+        {
+            return;
+        }
+
+        SavedGameFolders.RemoveAll(saved => string.Equals(saved, trimmed, StringComparison.OrdinalIgnoreCase));
+        SavedGameFolders.Insert(0, trimmed);
+        if (SavedGameFolders.Count > 12)
+        {
+            SavedGameFolders.RemoveRange(12, SavedGameFolders.Count - 12);
+        }
+    }
+
+    public void ForgetGameFolder(string folder) =>
+        SavedGameFolders.RemoveAll(saved =>
+            string.Equals(saved, (folder ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
     /// <summary>Name of the profile whose switch/apply last succeeded, if any.</summary>
     public string AppliedProfile { get; set; } = "";
     /// <summary>True once the first-run wizard has been completed or skipped.</summary>
@@ -130,6 +153,7 @@ public sealed class AppSettings
         TrashMaxItems = System.Math.Clamp(TrashMaxItems, 0, 10000);
         RecentLinks ??= new List<string>();
         SavedTargets ??= new List<string>();
+        SavedGameFolders ??= new List<string>();
         GamePath = (GamePath ?? "").Trim();
         AppliedProfile = (AppliedProfile ?? "").Trim();
         LibrarySearch ??= "";
@@ -160,6 +184,12 @@ public sealed class AppSettings
         }
 
         SavedTargets = SavedTargets
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(12)
+            .ToList();
+        SavedGameFolders = SavedGameFolders
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Select(path => path.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -198,6 +228,7 @@ public sealed class AppSettings
         StartPage = "Home";
         LastPage = 0;
         GamePath = "";
+        SavedGameFolders = new List<string>();
         AppliedProfile = "";
         FirstRunCompleted = false;
         WindowWidth = DefaultWindowWidth;

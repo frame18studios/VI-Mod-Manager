@@ -351,15 +351,25 @@ public sealed class GameIntegration
             }
         }
 
+        string? fallback = null;
         foreach (string host in ProxyHostNames)
         {
-            if (imported.Contains(host))
+            if (!imported.Contains(host))
+            {
+                continue;
+            }
+
+            // Prefer an imported host with no file in the folder; a foreign DLL there is never
+            // overwritten, so another imported host is the safer choice.
+            if (!File.Exists(Path.Combine(folder, host)))
             {
                 return host;
             }
+
+            fallback ??= host;
         }
 
-        return DarnerHostName;
+        return fallback ?? DarnerHostName;
     }
 
     private bool HasLoaderOrPlugins(string root)
@@ -1192,6 +1202,28 @@ public sealed class GameIntegration
         });
     }
 
+    private static string DescribeDll(string path)
+    {
+        try
+        {
+            FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+            var parts = new[]
+                {
+                    info.FileDescription?.Trim() ?? "",
+                    info.CompanyName?.Trim() ?? "",
+                    info.FileVersion?.Trim() ?? "",
+                }
+                .Where(part => part.Length > 0)
+                .ToList();
+            return parts.Count == 0 ? "no version information" : string.Join(" · ", parts);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return "unreadable version information";
+        }
+    }
+
     /// <summary>
     /// Finds the loader file: the preferred host if anything is there, else any known host that
     /// holds a VIMM loader. Returns the host name and its full path.
@@ -1259,7 +1291,8 @@ public sealed class GameIntegration
         {
             message = IsVimmLoader(loaderPath)
                 ? $"{host} is an older build · install again to update it"
-                : $"{host} is not the VIMM loader. Remove it before reinstalling.";
+                : $"{host} is not the VIMM loader ({DescribeDll(loaderPath)}). "
+                  + "Choose another host or remove it before reinstalling.";
         }
         else
         {

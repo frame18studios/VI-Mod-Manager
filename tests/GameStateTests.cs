@@ -168,6 +168,27 @@ public sealed class WorkspaceSettingsTests
     }
 
     [Fact]
+    public void SavedGameFoldersAreDeduplicatedCappedAndForgettable()
+    {
+        var settings = new AppSettings();
+        for (int index = 0; index < 14; index++)
+        {
+            settings.RememberGameFolder($"C:/games/install-{index}");
+        }
+
+        Assert.Equal(12, settings.SavedGameFolders.Count);
+        Assert.Equal("C:/games/install-13", settings.SavedGameFolders[0]);
+        Assert.DoesNotContain("C:/games/install-0", settings.SavedGameFolders);
+
+        settings.RememberGameFolder("c:/games/INSTALL-13");
+        Assert.Equal(12, settings.SavedGameFolders.Count);
+        Assert.Equal("c:/games/INSTALL-13", settings.SavedGameFolders[0]);
+
+        settings.ForgetGameFolder("C:/games/install-13");
+        Assert.Equal(11, settings.SavedGameFolders.Count);
+    }
+
+    [Fact]
     public void NormalizeClampsWindowAndLibraryLayout()
     {
         var settings = new AppSettings

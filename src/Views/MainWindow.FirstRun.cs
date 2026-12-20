@@ -169,6 +169,11 @@ public partial class MainWindow
             Settings.TargetPath = target;
             Settings.RememberTarget(target);
             Settings.GamePath = game;
+            if (game.Length > 0)
+            {
+                Settings.RememberGameFolder(game);
+            }
+
             Settings.FirstRunCompleted = true;
             _services.Settings.Save();
             dialog.Close();

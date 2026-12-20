@@ -16,6 +16,8 @@ namespace ViModManager.Views;
 public partial class MainWindow
 {
     private TextBox _gamePathBox = null!;
+    private ComboBox _gameSavedCombo = null!;
+    private bool _suppressGameCombo;
     private TextBlock _gameFolderInfo = null!;
     private ContentControl _gamePreflightHost = null!;
     private TextBlock _gameInfo = null!;
@@ -85,6 +87,37 @@ public partial class MainWindow
         Grid.SetColumn(detect, 3);
         folderRow.Children.Add(detect);
         folderBody.Children.Add(folderRow);
+
+        var savedRow = Ui.HStack(8);
+        savedRow.Margin = new Thickness(0, 8, 0, 0);
+        _gameSavedCombo = new ComboBox
+        {
+            PlaceholderText = "Saved game folders",
+            MinWidth = 320,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        AutomationProperties.SetName(_gameSavedCombo, "Saved game folders");
+        AutomationProperties.SetHelpText(_gameSavedCombo,
+            "Pick a folder you used before. It fills the path field; press Save to make it current.");
+        _gameSavedCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressGameCombo || _gameSavedCombo.SelectedItem is not string saved)
+            {
+                return;
+            }
+
+            _gamePathBox.Text = saved;
+            DetectGameFolder();
+        };
+        savedRow.Children.Add(_gameSavedCombo);
+        savedRow.Children.Add(Ui.Btn("Remove", () =>
+        {
+            Settings.ForgetGameFolder(_gamePathBox.Text?.Trim() ?? "");
+            _services.Settings.Save();
+            RefreshGameIntegration();
+        }, "ghost chip", "Remove this path from the saved list only"));
+        folderBody.Children.Add(savedRow);
+
         _gameFolderInfo = Ui.Muted("Choose a game folder, or use the target folder.", true, 11.5);
         folderBody.Children.Add(_gameFolderInfo);
         var folderLinks = new WrapPanel();
@@ -266,6 +299,11 @@ public partial class MainWindow
         }
 
         Settings.GamePath = path;
+        if (path.Length > 0)
+        {
+            Settings.RememberGameFolder(path);
+        }
+
         _services.Settings.Save();
         RefreshGameIntegration();
         RefreshShellState();
@@ -312,6 +350,22 @@ public partial class MainWindow
         if (_gamePathBox is not null && !_gamePathBox.IsFocused)
         {
             _gamePathBox.Text = Settings.GamePath;
+        }
+
+        if (_gameSavedCombo is not null)
+        {
+            _suppressGameCombo = true;
+            try
+            {
+                _gameSavedCombo.ItemsSource = Settings.SavedGameFolders.ToList();
+                string current = Settings.GamePath.Trim();
+                _gameSavedCombo.SelectedItem = Settings.SavedGameFolders.FirstOrDefault(saved =>
+                    string.Equals(saved, current, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                _suppressGameCombo = false;
+            }
         }
 
         if (_gameFolderInfo is not null)
