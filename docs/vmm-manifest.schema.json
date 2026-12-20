@@ -133,7 +133,10 @@
             "properties": {
               "id": { "type": "string", "maxLength": 120 },
               "name": { "type": "string", "maxLength": 120 },
-              "version": { "type": "string", "maxLength": 120 }
+              "version": { "type": "string", "maxLength": 120 },
+              "url": { "type": "string", "maxLength": 2048, "pattern": "^https://" },
+              "sha256": { "type": "string", "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$" },
+              "optional": { "type": "boolean" }
             },
             "additionalProperties": true
           }

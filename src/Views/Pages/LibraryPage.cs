@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -20,9 +21,7 @@ namespace ViModManager.Views;
 public partial class MainWindow
 {
     private const string SortByOrder = "Load order";
-    private const int ModPageSize = 120;
     private string _sortOrder = SortByOrder;
-    private int _modShown = ModPageSize;
     private HashSet<string> _buildMismatchNames = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly string[] DetailTabNames =
@@ -43,10 +42,10 @@ public partial class MainWindow
     private readonly HashSet<string> _bulkSelected = new(StringComparer.Ordinal);
     private WrapPanel _bulkBar = null!;
     private TextBlock _bulkCount = null!;
-    private readonly Dictionary<string, Button> _modRowButtons = new(StringComparer.Ordinal);
-    private List<string> _visibleModIds = new();
     private HashSet<string> _possibleUpdates = new(StringComparer.OrdinalIgnoreCase);
     private Button _updatesButton = null!;
+    private bool _syncingModSelection;
+    private TextBlock _libraryEmpty = null!;
 
     private Control BuildLibraryPage()
     {
@@ -81,7 +80,6 @@ public partial class MainWindow
         _search = Ui.Search("Filter by name, author or type…", value =>
         {
             Settings.LibrarySearch = value;
-            _modShown = ModPageSize;
             RefreshLibrary();
         });
         _search.Margin = new Thickness(0, 12, 0, 0);
@@ -98,7 +96,6 @@ public partial class MainWindow
             _kindFilter = value;
             Settings.LibraryKindFilter = value;
             _services.Settings.Save();
-            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Filter by kind");
         _statusFilter = Ui.Drop(new[] { "All", "Enabled", "Disabled", "Deployed", "Not deployed" },
@@ -107,7 +104,6 @@ public partial class MainWindow
             _statusFilterValue = value;
             Settings.LibraryStatusFilter = value;
             _services.Settings.Save();
-            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Filter by status");
         var sort = Ui.Drop(new[] { SortByOrder, "Name", "Size" }, _sortOrder, value =>
@@ -115,7 +111,6 @@ public partial class MainWindow
             _sortOrder = value;
             Settings.LibrarySort = value;
             _services.Settings.Save();
-            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Sort the mod list");
         _typeFilter.Margin = new Thickness(0, 0, 4, 0);
@@ -148,15 +143,36 @@ public partial class MainWindow
         Grid.SetRow(_bulkBar, 3);
         leftGrid.Children.Add(_bulkBar);
 
-        _modCards = Ui.VStack(8);
-        var listScroll = new ScrollViewer
+        _modList = new ListBox
         {
-            Content = _modCards,
+            ItemTemplate = new FuncDataTemplate<ModRecord>((mod, _) => BuildModCard(mod)),
+            ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
+            SelectionMode = SelectionMode.Single,
             Margin = new Thickness(0, 12, 0, 10),
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        Grid.SetRow(listScroll, 4);
-        leftGrid.Children.Add(listScroll);
+        _modList.Classes.Add("mod-list");
+        AutomationProperties.SetName(_modList, "Mod library");
+        _modList.SelectionChanged += OnModListSelectionChanged;
+        _modList.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Space && _modList.SelectedItem is ModRecord mod)
+            {
+                args.Handled = true;
+                SetModEnabled(mod, !mod.Enabled);
+            }
+        };
+
+        _libraryEmpty = Ui.Muted("", true, 12);
+        _libraryEmpty.HorizontalAlignment = HorizontalAlignment.Center;
+        _libraryEmpty.VerticalAlignment = VerticalAlignment.Center;
+        _libraryEmpty.Margin = new Thickness(16);
+        _libraryEmpty.IsVisible = false;
+
+        var listArea = new Grid();
+        listArea.Children.Add(_modList);
+        listArea.Children.Add(_libraryEmpty);
+        Grid.SetRow(listArea, 4);
+        leftGrid.Children.Add(listArea);
 
         var left = Ui.Panel(leftGrid, "panel-soft", new Thickness(16));
         left.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -242,42 +258,32 @@ public partial class MainWindow
             _selectedModId = filtered.FirstOrDefault()?.Id;
         }
 
-        int selectedIndex = filtered.FindIndex(mod => mod.Id == _selectedModId);
-        if (selectedIndex >= _modShown)
+        var selected = filtered.FirstOrDefault(mod => mod.Id == _selectedModId);
+        _syncingModSelection = true;
+        try
         {
-            _modShown = ((selectedIndex / ModPageSize) + 1) * ModPageSize;
-        }
-
-        var visible = filtered.Take(_modShown).ToList();
-        Ui.Clear(_modCards);
-        _modRowButtons.Clear();
-        _visibleModIds = visible.Select(mod => mod.Id).ToList();
-        foreach (var mod in visible)
-        {
-            _modCards.Children.Add(BuildModCard(mod, mod.Id == _selectedModId));
-        }
-
-        if (filtered.Count == 0)
-        {
-            var emptyCard = Ui.VStack(8);
-            emptyCard.Children.Add(Ui.Muted(
-                all.Count == 0
+            if (filtered.Count == 0)
+            {
+                _modList.ItemsSource = null;
+                _libraryEmpty.Text = all.Count == 0
                     ? "Library is empty. Import a mod or a single file."
-                    : "No mods match the filters.", true));
-            _modCards.Children.Add(Ui.Inset(emptyCard, new Thickness(14)));
-        }
-        else if (filtered.Count > visible.Count)
-        {
-            _modCards.Children.Add(Ui.Btn(
-                $"Show {Math.Min(ModPageSize, filtered.Count - visible.Count)} more · "
-                + $"{visible.Count} of {filtered.Count}",
-                () =>
+                    : "No mods match the filters.";
+                _libraryEmpty.IsVisible = true;
+            }
+            else
+            {
+                _libraryEmpty.IsVisible = false;
+                _modList.ItemsSource = filtered;
+                _modList.SelectedItem = selected;
+                if (selected is not null)
                 {
-                    _modShown += ModPageSize;
-                    RefreshLibrary();
-                },
-                "ghost chip",
-                "Large libraries are listed a page at a time to stay responsive"));
+                    _modList.ScrollIntoView(selected);
+                }
+            }
+        }
+        finally
+        {
+            _syncingModSelection = false;
         }
 
         _libraryCount.Text = query.Length == 0 && _kindFilter == "All" && _statusFilterValue == "All"
@@ -294,6 +300,36 @@ public partial class MainWindow
         if (!_configDirty)
         {
             RefreshDetail();
+        }
+    }
+
+    private void OnModListSelectionChanged(object? sender, SelectionChangedEventArgs args)
+    {
+        if (_syncingModSelection || _modList.SelectedItem is not ModRecord mod)
+        {
+            return;
+        }
+
+        SelectMod(mod.Id);
+    }
+
+    /// <summary>Points the virtualized list at the selected mod without re-raising selection.</summary>
+    private void SyncModSelection()
+    {
+        if (_modList is null)
+        {
+            return;
+        }
+
+        _syncingModSelection = true;
+        try
+        {
+            _modList.SelectedItem = _modList.ItemsSource?.OfType<ModRecord>()
+                .FirstOrDefault(mod => mod.Id == _selectedModId);
+        }
+        finally
+        {
+            _syncingModSelection = false;
         }
     }
 
@@ -568,7 +604,7 @@ public partial class MainWindow
         }
     }
 
-    private Border BuildModCard(ModRecord mod, bool selected)
+    private Border BuildModCard(ModRecord mod)
     {
         var body = Ui.VStack(6);
 
@@ -631,61 +667,6 @@ public partial class MainWindow
             body.Children.Add(badges);
         }
 
-        var select = new Button
-        {
-            Content = body,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Top,
-            IsTabStop = true,
-        };
-        select.Classes.Add("card-hit");
-        AutomationProperties.SetName(select,
-            $"{mod.Name}. {mod.Kind}. {(mod.Enabled ? "Enabled" : "Disabled")}. "
-            + (mod.Installed ? "Deployed" : "Not deployed") + ".");
-        AutomationProperties.SetHelpText(select,
-            "Enter opens the mod details. The switch beside it enables or disables the mod.");
-        select.Click += (_, _) => SelectMod(mod.Id);
-        select.KeyDown += (_, args) =>
-        {
-            int index = _visibleModIds.IndexOf(mod.Id);
-            int next = args.Key switch
-            {
-                Key.Up => index - 1,
-                Key.Down => index + 1,
-                Key.Home => 0,
-                Key.End => _visibleModIds.Count - 1,
-                _ => -2,
-            };
-            if (next == -2)
-            {
-                if (args.Key == Key.Space)
-                {
-                    args.Handled = true;
-                    SetModEnabled(mod, !mod.Enabled);
-                }
-
-                return;
-            }
-
-            if (next < 0 || next >= _visibleModIds.Count)
-            {
-                args.Handled = true;
-                return;
-            }
-
-            args.Handled = true;
-            string nextId = _visibleModIds[next];
-            SelectMod(nextId);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (string.Equals(_selectedModId, nextId, StringComparison.Ordinal)
-                    && _modRowButtons.TryGetValue(nextId, out Button? button))
-                {
-                    button.Focus();
-                }
-            }, DispatcherPriority.Input);
-        };
-
         ToggleSwitch enable = Ui.Toggle(
             $"Enable {mod.Name}",
             mod.Enabled,
@@ -720,19 +701,13 @@ public partial class MainWindow
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         row.Children.Add(check);
-        Grid.SetColumn(select, 1);
-        row.Children.Add(select);
+        Grid.SetColumn(body, 1);
+        row.Children.Add(body);
         Grid.SetColumn(enable, 2);
         row.Children.Add(enable);
 
         var card = new Border { Child = row, Padding = new Thickness(11, 9) };
         card.Classes.Add("card");
-        if (selected)
-        {
-            card.Classes.Add("selected");
-        }
-
-        _modRowButtons[mod.Id] = select;
         return card;
     }
 
@@ -971,7 +946,75 @@ public partial class MainWindow
             "Update this mod, keeping its place and settings.")));
         planBody.Children.Add(actions);
         root.Children.Add(planCard);
+
+        var downloadable = mod.Requirements
+            .Where(requirement => requirement.SourceUrl.Length > 0)
+            .ToList();
+        if (downloadable.Count > 0)
+        {
+            var (downloadCard, downloadBody) = SectionCard("Download requirements",
+                "Explicit, confirmed, https only");
+            downloadBody.Children.Add(Ui.Muted(
+                "Nothing downloads until you press a button. The link comes from the mod's manifest, "
+                + "and a declared SHA-256 is verified before import.",
+                true, 11));
+            foreach (PackageRequirement requirement in downloadable.Take(20))
+            {
+                PackageRequirement captured = requirement;
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                var info = Ui.VStack(2);
+                info.Children.Add(Ui.Text(requirement.Name, null, false, 12.5, FontWeight.SemiBold));
+                info.Children.Add(Ui.Mono(requirement.SourceUrl, true));
+                info.Children.Add(Ui.Muted(
+                    requirement.Sha256.Length == 64 ? "SHA-256 declared" : "No hash declared",
+                    false, 10.5));
+                row.Children.Add(info);
+
+                var download = Ui.BusyBtn("Download…", () => DownloadRequirementAsync(captured), "primary chip");
+                download.Margin = new Thickness(10, 0, 0, 0);
+                download.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(download, 1);
+                row.Children.Add(download);
+                downloadBody.Children.Add(Ui.Inset(row, new Thickness(12, 9)));
+            }
+
+            root.Children.Add(downloadCard);
+        }
+
         return root;
+    }
+
+    private async Task DownloadRequirementAsync(PackageRequirement requirement)
+    {
+        if (!requirement.SourceUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        string host = Uri.TryCreate(requirement.SourceUrl, UriKind.Absolute, out Uri? uri)
+            ? uri.Host
+            : requirement.SourceUrl;
+        bool confirmed = await Dialogs.Confirm(this, "Download requirement",
+            $"Download “{requirement.Name}” from {host}?\n\n"
+            + "Only the declared https link is used. "
+            + (requirement.Sha256.Length == 64
+                ? "The declared SHA-256 is verified before import. "
+                : "No hash is declared, so only the normal package validation applies. ")
+            + "It follows your import settings for enabling new mods.",
+            "Download");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var hashes = requirement.Sha256.Length == 64
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [requirement.SourceUrl] = requirement.Sha256,
+            }
+            : null;
+        await ImportFromUrlAsync(requirement.SourceUrl, startFetch: true, expectedSha256: hashes);
+        RefreshAll();
     }
 
     private Control BuildModActivityTab(ModRecord mod)

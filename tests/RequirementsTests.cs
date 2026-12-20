@@ -70,6 +70,30 @@ public sealed class RequirementsTests : IDisposable
     }
 
     [Fact]
+    public void ParsesHttpsSourceLinksAndValidHashesOnly()
+    {
+        const string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        var manifest = JsonNode.Parse($$"""
+            {
+              "requires": [
+                { "id": "Base", "url": "https://example.com/base.zip", "sha256": "{{hash}}" },
+                { "id": "Plain", "url": "http://example.com/plain.zip", "sha256": "not-a-hash" }
+              ]
+            }
+            """)!.AsObject();
+
+        List<PackageRequirement> requirements = ManifestRequirements.Parse(manifest);
+
+        PackageRequirement basePack = Assert.Single(requirements, item => item.Name == "Base");
+        Assert.Equal("https://example.com/base.zip", basePack.SourceUrl);
+        Assert.Equal(hash, basePack.Sha256);
+
+        PackageRequirement plain = Assert.Single(requirements, item => item.Name == "Plain");
+        Assert.Equal("", plain.SourceUrl);
+        Assert.Equal("", plain.Sha256);
+    }
+
+    [Fact]
     public void WarningsFlagMissingDisabledAndWrongVersions()
     {
         var mod = new ModRecord { Name = "Main", Version = "1.0" };

@@ -1377,6 +1377,22 @@ public partial class MainWindow
         statusBody.Children.Add(actions);
         root.Children.Add(statusCard);
 
+        var (stagedCard, stagedBody) = SectionCard("Staged changes",
+            "Queued while the game runs; applied after it exits");
+        _stagedInfo = Ui.Muted("", true, 11.5);
+        stagedBody.Children.Add(_stagedInfo);
+        var stagedActions = new WrapPanel();
+        stagedActions.Children.Add(Spaced(Ui.Btn("Stage deploy", StageDeploy, "soft chip",
+            "Queue a deploy of every enabled mod while the game runs")));
+        _applyStagedButton = Ui.Btn("Apply now",
+            () => Ui.RunGuarded(this, "Apply staged", ApplyStagedAsync),
+            "ghost chip", "Blocked while the game runs");
+        stagedActions.Children.Add(Spaced(_applyStagedButton));
+        stagedActions.Children.Add(Spaced(Ui.Btn("Clear", ClearStaged, "link")));
+        stagedBody.Children.Add(stagedActions);
+        root.Children.Add(stagedCard);
+        RenderStaged();
+
         var (pluginsCard, pluginsBody) = SectionCard("Plugins on disk");
         _livePlugins = Ui.VStack(4);
         pluginsBody.Children.Add(_livePlugins);
@@ -1532,6 +1548,8 @@ public partial class MainWindow
 
         RenderLivePlugins(plugins);
         EnsureLiveTimer(running && IsActiveTab(Pages.Game, Tabs.GameLive));
+        _gameRunningNow = running;
+        RenderStaged();
     }
 
     private void RenderLivePlugins(IReadOnlyList<LivePlugin> plugins)

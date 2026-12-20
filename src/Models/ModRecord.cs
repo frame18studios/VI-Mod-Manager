@@ -55,6 +55,9 @@ public sealed class ModRecord
     /// <summary>Preserves unknown nested fields written by a newer schema-1 build.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Readable name used by list automation and debugging.</summary>
+    public override string ToString() => Name.Length == 0 ? "Mod" : Name;
 }
 
 public sealed class AutoFile

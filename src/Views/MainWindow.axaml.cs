@@ -91,7 +91,7 @@ public partial class MainWindow : Window
     private bool _shellDriftScanning;
 
     // ---- page-owned state (declared here so every partial page can share it) ----
-    private StackPanel _modCards = null!;
+    private ListBox _modList = null!;
     private StackPanel _detailPanel = null!;
     private StackPanel _customRowsPanel = null!;
     private TextBox _search = null!;
@@ -1146,6 +1146,7 @@ public partial class MainWindow : Window
             "Discard", true);
         if (!discard)
         {
+            SyncModSelection();
             return;
         }
 
@@ -1158,7 +1159,8 @@ public partial class MainWindow : Window
         _selectedModId = modId;
         if (_pageIndex == Pages.Library && IsActiveTab(Pages.Library, Tabs.LibraryMods))
         {
-            RefreshLibrary();
+            SyncModSelection();
+            RefreshDetail();
         }
         else
         {

@@ -43,7 +43,7 @@ public partial class MainWindow
                 .Where(result => result.Status == LinkUpdateStatus.PossibleUpdate)
                 .Select(result => result.Name)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (_modCards is not null)
+            if (_modList is not null)
             {
                 RefreshLibrary();
             }

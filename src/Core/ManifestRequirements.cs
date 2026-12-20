@@ -20,6 +20,12 @@ public sealed class PackageRequirement
     public string MaxVersion { get; set; } = "";
     public string ExactVersion { get; set; } = "";
     public bool Optional { get; set; }
+
+    /// <summary>Optional https link the author declared for this requirement.</summary>
+    public string SourceUrl { get; set; } = "";
+
+    /// <summary>Optional lowercase SHA-256 declared for the download.</summary>
+    public string Sha256 { get; set; } = "";
 }
 
 /// <summary>
@@ -244,6 +250,22 @@ public static class ManifestRequirements
         string exact = Text(obj["exactVersion"]) ?? Text(obj["exact"]) ?? "";
         bool optional = IsTrue(obj["optional"]) || IsTrue(obj["recommended"]) || IsFalse(obj["required"]);
 
+        string url = Text(obj["url"]) ?? Text(obj["source"]) ?? Text(obj["source_url"])
+            ?? Text(obj["download"]) ?? Text(obj["download_url"]) ?? "";
+        url = url.Trim();
+        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            url = "";
+        }
+
+        string sha = (Text(obj["sha256"]) ?? Text(obj["hash"]) ?? Text(obj["checksum"]) ?? "")
+            .Trim()
+            .ToLowerInvariant();
+        if (sha.Length != 64 || !sha.All(Uri.IsHexDigit))
+        {
+            sha = "";
+        }
+
         if (version.Length > 0 && min.Length == 0 && max.Length == 0 && exact.Length == 0)
         {
             (min, max, exact) = DecodeVersion(version);
@@ -265,6 +287,8 @@ public static class ManifestRequirements
             MaxVersion = max,
             ExactVersion = exact,
             Optional = optional,
+            SourceUrl = url,
+            Sha256 = sha,
         };
     }
 
