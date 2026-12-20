@@ -320,7 +320,8 @@ public partial class MainWindow
 
         var fontHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         fontHeader.Children.Add(Ui.Text("Text size", null, false, 13, FontWeight.SemiBold));
-        _fontSizeLabel = Ui.Kicker("13 px");
+        _fontSizeLabel = Ui.Kicker(
+            $"{ThemeManager.EffectiveBodySize(_services.Settings.Current.FontSize):0.#} px body");
         Grid.SetColumn(_fontSizeLabel, 1);
         fontHeader.Children.Add(_fontSizeLabel);
         body.Children.Add(fontHeader);
@@ -335,7 +336,7 @@ public partial class MainWindow
         };
         AutomationProperties.SetName(_fontSizeSlider, "Text size");
         AutomationProperties.SetHelpText(_fontSizeSlider,
-            "Scales every text style from 10 to 16 pixels. Lists rebuilt later scale too.");
+            "Scales every text style. The label shows the resulting body size; lists rebuilt later scale too.");
         _fontSizeSlider.PropertyChanged += (_, args) =>
         {
             if (args.Property == Slider.ValueProperty)
@@ -1215,7 +1216,7 @@ public partial class MainWindow
 
         if (_fontSizeLabel is not null)
         {
-            _fontSizeLabel.Text = $"{settings.FontSize} px";
+            _fontSizeLabel.Text = $"{ThemeManager.EffectiveBodySize(settings.FontSize):0.#} px body";
         }
 
         if (_dataRootText is not null)
@@ -1409,7 +1410,7 @@ public partial class MainWindow
         int size = (int)Math.Round(_fontSizeSlider.Value);
         var settings = _services.Settings.Current;
         settings.FontSize = size;
-        _fontSizeLabel.Text = $"{size} px";
+        _fontSizeLabel.Text = $"{ThemeManager.EffectiveBodySize(size):0.#} px body";
         _services.Settings.Save();
         ThemeManager.Apply(settings);
     }

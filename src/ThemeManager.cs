@@ -41,6 +41,16 @@ public static class ThemeManager
     public const double MinFontSize = 10d;
     public const double MaxFontSize = 16d;
 
+    /// <summary>
+    /// Global multiplier applied to every published type token. It lifts the whole interface
+    /// (body, headings, captions, mono) without changing the saved text-size setting, so an
+    /// existing settings file also gets the larger text.
+    /// </summary>
+    public const double UiScale = 1.2;
+
+    /// <summary>Resulting body text size for the slider value, used by the settings label.</summary>
+    public static double EffectiveBodySize(double fontSize) => ScaleFont(13, fontSize) * UiScale;
+
     private static byte Alpha(double alpha) => (byte)Math.Round(Math.Clamp(alpha, 0, 1) * 255);
 
     /// <summary>Multiplier applied to every base type size for the chosen text size.</summary>
@@ -69,7 +79,7 @@ public static class ThemeManager
         }
 
         double scale = ScaleFor(fontSize);
-        double Scaled(double basis) => Math.Round(basis * scale * 2d) / 2d;
+        double Scaled(double basis) => Math.Round(basis * scale * UiScale * 2d) / 2d;
 
         SetToken(app, "FontDisplay", Scaled(29));
         SetToken(app, "FontDisplayLine", Scaled(44));
@@ -94,7 +104,7 @@ public static class ThemeManager
         for (double basis = 8; basis <= 36; basis += 0.5)
         {
             SetToken(app, FontSizeKey(basis), Scaled(basis));
-            SetToken(app, LineHeightKey(basis), Math.Round(basis * scale * 1.52 * 2d) / 2d);
+            SetToken(app, LineHeightKey(basis), Math.Round(basis * scale * UiScale * 1.52 * 2d) / 2d);
         }
     }
 

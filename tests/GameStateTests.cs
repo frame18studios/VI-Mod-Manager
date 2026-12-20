@@ -339,6 +339,13 @@ public sealed class ThemeScaleTests
     }
 
     [Fact]
+    public void EffectiveBodySizeAppliesTheUiScale()
+    {
+        Assert.Equal(13 * ThemeManager.UiScale, ThemeManager.EffectiveBodySize(13), 3);
+        Assert.True(ThemeManager.EffectiveBodySize(16) > ThemeManager.EffectiveBodySize(13));
+    }
+
+    [Fact]
     public void TokenKeysAreUniqueAndCultureInvariant()
     {
         var keys = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
