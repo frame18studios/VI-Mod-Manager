@@ -874,7 +874,7 @@ public partial class MainWindow : Window
             {
                 AsiLoaderStatus status = _viewModel.GameLoaderStatus(gameFolder);
                 gameDetected = status.GameDetected;
-                gameRunning = _viewModel.GameRunning(gameFolder);
+                gameRunning = _viewModel.GameRunning(gameFolder, Settings.LauncherPath);
                 loaderInstalled = status.LoaderPresent;
                 loaderValid = status.LoaderMatches;
                 probe = status.ProbeMode;

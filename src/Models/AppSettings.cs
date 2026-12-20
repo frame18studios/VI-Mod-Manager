@@ -61,6 +61,9 @@ public sealed class AppSettings
     /// <summary>Optional game install folder chosen during first-run setup (local only).</summary>
     public string GamePath { get; set; } = "";
 
+    /// <summary>Optional launcher executable outside the game folder (local path only).</summary>
+    public string LauncherPath { get; set; } = "";
+
     /// <summary>Recently used game folders, most recent first; local paths only.</summary>
     public List<string> SavedGameFolders { get; set; } = new();
 
@@ -155,6 +158,7 @@ public sealed class AppSettings
         SavedTargets ??= new List<string>();
         SavedGameFolders ??= new List<string>();
         GamePath = (GamePath ?? "").Trim();
+        LauncherPath = (LauncherPath ?? "").Trim();
         AppliedProfile = (AppliedProfile ?? "").Trim();
         LibrarySearch ??= "";
         LibraryTab = string.Equals(LibraryTab, "Files", StringComparison.OrdinalIgnoreCase) ? "Files" : "Library";
@@ -228,6 +232,7 @@ public sealed class AppSettings
         StartPage = "Home";
         LastPage = 0;
         GamePath = "";
+        LauncherPath = "";
         SavedGameFolders = new List<string>();
         AppliedProfile = "";
         FirstRunCompleted = false;

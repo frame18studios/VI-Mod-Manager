@@ -162,11 +162,12 @@ public sealed class MainViewModel
     public AsiLoaderRemoveResult RemoveGameLoader(string folder) => Services.Game.Remove(folder);
     public void SetGameLoaderMode(string folder, AsiLoadMode mode) => Services.Game.SetMode(folder, mode);
     public string GameLoaderLog(string folder, int lines = 40) => Services.Game.ReadLogTail(folder, lines);
-    public GamePreflightReport GamePreflight(string? folder) => Services.Game.PreflightReport(folder);
-    public bool GameRunning(string? folder) => Services.Game.IsGameRunning(folder);
-    public GameLaunchResult LaunchGame(string folder) => Services.Game.Launch(folder);
+    public GamePreflightReport GamePreflight(string? folder, string? launcherPath = null) => Services.Game.PreflightReport(folder, launcherPath);
+    public bool GameRunning(string? folder, string? launcherPath = null) => Services.Game.IsGameRunning(folder, launcherPath);
+    public GameLaunchResult LaunchGame(string folder, string? launcherPath = null) => Services.Game.Launch(folder, launcherPath);
     public IReadOnlyList<AsiPluginInfo> GamePlugins(string? folder) => Services.Game.ScanPlugins(folder);
     public string? RunningGameFolder() => Services.Game.RunningGameFolder();
+    public string? RunningGameExecutable() => Services.Game.RunningGameExecutable();
     public void SetGamePluginEnabled(string folder, string fileName, bool enabled) =>
         Services.Game.SetPluginEnabled(folder, fileName, enabled);
     public AsiLogSummary GameLogSummary(string? folder) => Services.Game.ReadLogSummary(folder);

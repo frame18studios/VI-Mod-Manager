@@ -8,6 +8,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using ViModManager.Core;
 using ViModManager.Models;
@@ -17,6 +18,7 @@ namespace ViModManager.Views;
 public partial class MainWindow
 {
     private TextBox _gamePathBox = null!;
+    private TextBox _gameLauncherBox = null!;
     private ComboBox _gameSavedCombo = null!;
     private bool _suppressGameCombo;
     private TextBlock _gameFolderInfo = null!;
@@ -101,6 +103,17 @@ public partial class MainWindow
         folderButtons.Children.Add(Spaced(detect));
         folderRow.Children.Add(folderButtons);
         folderBody.Children.Add(folderRow);
+
+        var launcherBlock = Ui.VStack(6);
+        launcherBlock.Margin = new Thickness(0, 8, 0, 0);
+        _gameLauncherBox = Ui.Field("Optional: launcher executable outside the game folder",
+            Settings.LauncherPath);
+        launcherBlock.Children.Add(_gameLauncherBox);
+        var launcherButtons = new WrapPanel();
+        launcherButtons.Children.Add(Spaced(Ui.BusyBtn("Pick launcher…", ChooseLauncherAsync, "ghost chip",
+            "Choose the launcher EXE you start the game with")));
+        launcherBlock.Children.Add(launcherButtons);
+        folderBody.Children.Add(launcherBlock);
 
         var savedRow = Ui.HStack(8);
         savedRow.Margin = new Thickness(0, 8, 0, 0);
@@ -292,17 +305,41 @@ public partial class MainWindow
         }
     }
 
+    private async Task ChooseLauncherAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose the launcher executable",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Windows executables") { Patterns = new[] { "*.exe" } },
+            },
+        });
+        string? path = files.Count == 0 ? null : files[0].TryGetLocalPath();
+        if (path is not null)
+        {
+            _gameLauncherBox.Text = path;
+        }
+    }
+
     private async Task UseRunningGameFolderAsync()
     {
-        string? folder = await Task.Run(() => _viewModel.RunningGameFolder());
-        if (folder is null)
+        string? executable = await Task.Run(() => _viewModel.RunningGameExecutable());
+        if (executable is null)
         {
             Notify("No running game or launcher was found.", "info");
             return;
         }
 
-        _gamePathBox.Text = folder;
-        _gameFolderInfo.Text = "Detected from a running process: " + folder;
+        string? folder = Path.GetDirectoryName(executable);
+        if (folder is not null)
+        {
+            _gamePathBox.Text = folder;
+        }
+
+        _gameLauncherBox.Text = executable;
+        _gameFolderInfo.Text = "Detected from a running process: " + executable;
     }
 
     private void SaveGameFolder()
@@ -314,7 +351,17 @@ public partial class MainWindow
             return;
         }
 
+        string launcher = _gameLauncherBox.Text?.Trim() ?? "";
+        if (launcher.Length > 0
+            && (!File.Exists(launcher)
+                || !string.Equals(Path.GetExtension(launcher), ".exe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Notify("The launcher must be an existing .exe file.", "warn");
+            return;
+        }
+
         Settings.GamePath = path;
+        Settings.LauncherPath = launcher;
         if (path.Length > 0)
         {
             Settings.RememberGameFolder(path);
@@ -368,6 +415,11 @@ public partial class MainWindow
             _gamePathBox.Text = Settings.GamePath;
         }
 
+        if (_gameLauncherBox is not null && !_gameLauncherBox.IsFocused)
+        {
+            _gameLauncherBox.Text = Settings.LauncherPath;
+        }
+
         if (_gameSavedCombo is not null)
         {
             _suppressGameCombo = true;
@@ -401,7 +453,8 @@ public partial class MainWindow
             {
                 GamePreflightReport preflight = _viewModel.GamePreflight(path);
                 AsiLoaderStatus status = preflight.Status;
-                bool running = status.GameDetected && _viewModel.GameRunning(path);
+                bool running = status.GameDetected
+                    && _viewModel.GameRunning(path, Settings.LauncherPath);
                 GameBuildRecord? build = status.GameDetected ? _viewModel.GameBuild(path) : null;
                 IReadOnlyList<ModGameCompatibility> compatibility = status.GameDetected
                     ? _viewModel.GameCompatibility(path)
@@ -527,6 +580,12 @@ public partial class MainWindow
 
         AddReadinessRow("Game folder", status.GameDetected,
             status.GameDetected ? status.Folder : "Not detected - set it above.",
+            warningWhenOff: true);
+        string launcherPath = Settings.LauncherPath.Trim();
+        AddReadinessRow("Launcher", launcherPath.Length == 0 || File.Exists(launcherPath),
+            launcherPath.Length == 0
+                ? "Using an executable from the game folder."
+                : launcherPath,
             warningWhenOff: true);
         AddReadinessRow("Deploy target reaches the game", aligned,
             aligned ? target : "Deployed files may not reach the game.",
@@ -1090,6 +1149,7 @@ public partial class MainWindow
     private async Task LaunchGameAsync()
     {
         string path = GameFolder();
+        string launcherPath = Settings.LauncherPath.Trim();
         GameDetection detection = _viewModel.DetectGame(path);
         if (!detection.IsGameFolder)
         {
@@ -1097,16 +1157,22 @@ public partial class MainWindow
             return;
         }
 
-        if (_viewModel.GameRunning(path))
+        if (_viewModel.GameRunning(path, launcherPath))
         {
             await Dialogs.Info(this, "Game integration", "The game is already running.");
             return;
         }
 
+        string launcherName = launcherPath.Length > 0
+            ? Path.GetFileName(launcherPath)
+            : Path.GetFileName(detection.LauncherPath ?? "the game");
+        string where = launcherPath.Length > 0
+            ? Path.GetDirectoryName(launcherPath) ?? path
+            : path;
         bool confirmed = await Dialogs.Confirm(
             this,
             "Launch game",
-            $"Start {Path.GetFileName(detection.LauncherPath ?? "the game")} from\n{path}?\n\n"
+            $"Start {launcherName} from\n{where}?\n\n"
             + "This starts the game process, not a mod. The manager never launches it automatically.",
             confirmText: "Launch");
         if (!confirmed)
@@ -1116,7 +1182,7 @@ public partial class MainWindow
 
         try
         {
-            GameLaunchResult result = await Task.Run(() => _viewModel.LaunchGame(path));
+            GameLaunchResult result = await Task.Run(() => _viewModel.LaunchGame(path, launcherPath));
             RefreshGameIntegration();
             await Dialogs.Info(this, "Game started",
                 $"{Path.GetFileName(result.Executable)} started (process {result.ProcessId}).");

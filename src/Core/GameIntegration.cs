@@ -559,8 +559,13 @@ public sealed class GameIntegration
     /// Cheap, read-only check that the game or its launcher is running. It never starts, stops or
     /// signals a process; the loader install path uses the fuller guard.
     /// </summary>
-    public bool IsGameRunning(string? folder)
+    public bool IsGameRunning(string? folder, string? launcherPath = null)
     {
+        if (IsProcessRunning(launcherPath))
+        {
+            return true;
+        }
+
         GameDetection detection = Detect(folder);
         if (!detection.IsGameFolder)
         {
@@ -627,10 +632,10 @@ public sealed class GameIntegration
     }
 
     /// <summary>
-    /// Starts the compatibility layer from the game folder after an explicit user confirmation.
+    /// Starts the game (or the configured launcher) after an explicit user confirmation.
     /// Never automatic, never elevated. Refuses while it is already running or the folder is blocked.
     /// </summary>
-    public GameLaunchResult Launch(string folder)
+    public GameLaunchResult Launch(string folder, string? launcherPath = null)
     {
         GameDetection detection = Detect(folder);
         if (!detection.IsGameFolder)
@@ -638,23 +643,35 @@ public sealed class GameIntegration
             throw new PackageException(detection.Message);
         }
 
-        if (IsGameRunning(detection.Folder))
+        if (IsGameRunning(detection.Folder, launcherPath))
         {
             throw new InvalidOperationException("The game is already running.");
         }
 
-        TargetGuardResult guard = Preflight(detection.Folder);
+        TargetGuardResult guard = Preflight(detection.Folder, launcherPath);
         if (!guard.Allowed)
         {
             throw new PackageException(guard.Message);
         }
 
-        string launcher = detection.LauncherPath
-            ?? throw new PackageException("No executable was found in the game folder.");
+        string launcher;
+        string workingDirectory;
+        if (!string.IsNullOrWhiteSpace(launcherPath) && File.Exists(launcherPath))
+        {
+            launcher = Path.GetFullPath(launcherPath);
+            workingDirectory = Path.GetDirectoryName(launcher) ?? detection.Folder;
+        }
+        else
+        {
+            launcher = detection.LauncherPath
+                ?? throw new PackageException("No executable was found in the game folder.");
+            workingDirectory = detection.Folder;
+        }
+
         var start = new ProcessStartInfo
         {
             FileName = launcher,
-            WorkingDirectory = detection.Folder,
+            WorkingDirectory = workingDirectory,
             UseShellExecute = true,
         };
 
@@ -670,7 +687,102 @@ public sealed class GameIntegration
     /// Best-effort folder of a running game or launcher process. Read-only: it only inspects
     /// process module paths and never starts, stops or signals anything.
     /// </summary>
-    public string? RunningGameFolder()
+    /// <summary>True when the exact executable path is running. Read-only.</summary>
+    public static bool IsProcessRunning(string? executablePath)
+    {
+        if (string.IsNullOrWhiteSpace(executablePath))
+        {
+            return false;
+        }
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(executablePath.Trim());
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        string name = Path.GetFileNameWithoutExtension(full);
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
+        Process[] processes;
+        try
+        {
+            processes = Process.GetProcessesByName(name);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (Process process in processes)
+            {
+                try
+                {
+                    if (string.Equals(process.MainModule?.FileName, full, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Access denied or an exited process: keep checking.
+                }
+            }
+        }
+        finally
+        {
+            foreach (Process process in processes)
+            {
+                DisposeQuietly(process);
+            }
+        }
+
+        return false;
+    }
+
+    public string? RunningGameFolder() => RunningGameFolder(GatherProcessPaths());
+
+    /// <summary>Pure pick from process paths, so the detection rule is testable.</summary>
+    public static string? RunningGameFolder(IEnumerable<string>? processPaths) =>
+        RunningGameExecutable(processPaths) is { } executable
+            ? Path.GetDirectoryName(executable)
+            : null;
+
+    /// <summary>Full path of a running launcher or game process, if one is recognisable.</summary>
+    public static string? RunningGameExecutable(IEnumerable<string>? processPaths)
+    {
+        foreach (string path in processPaths ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            string name = Path.GetFileName(path);
+            if (string.Equals(name, "darner.exe", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "game_scarlett_master.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Full path of a running launcher or game process, read-only.</summary>
+    public string? RunningGameExecutable() => RunningGameExecutable(GatherProcessPaths());
+
+    private static List<string> GatherProcessPaths()
     {
         var paths = new List<string>();
         foreach (Process process in Process.GetProcesses())
@@ -693,28 +805,7 @@ public sealed class GameIntegration
             }
         }
 
-        return RunningGameFolder(paths);
-    }
-
-    /// <summary>Pure pick from process paths, so the detection rule is testable.</summary>
-    public static string? RunningGameFolder(IEnumerable<string>? processPaths)
-    {
-        foreach (string path in processPaths ?? Array.Empty<string>())
-        {
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                continue;
-            }
-
-            string name = Path.GetFileName(path);
-            if (string.Equals(name, "darner.exe", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, "game_scarlett_master.exe", StringComparison.OrdinalIgnoreCase))
-            {
-                return Path.GetDirectoryName(path);
-            }
-        }
-
-        return null;
+        return paths;
     }
 
     /// <summary>Lists `.asi` and `.asi.disabled` files beside the loader. Nothing is loaded.</summary>
@@ -1227,11 +1318,11 @@ public sealed class GameIntegration
     }
 
     /// <summary>Everything the Target page needs before touching the loader. Read-only.</summary>
-    public GamePreflightReport PreflightReport(string? folder)
+    public GamePreflightReport PreflightReport(string? folder, string? launcherPath = null)
     {
         GameDetection detection = Detect(folder);
         TargetGuardResult guard = detection.IsGameFolder
-            ? Preflight(detection.Folder)
+            ? Preflight(detection.Folder, launcherPath)
             : new TargetGuardResult(false, detection.Message, Array.Empty<string>());
         AsiLoaderStatus status = Inspect(folder);
         AsiConfig config = ReadConfig(folder);
@@ -1412,7 +1503,7 @@ public sealed class GameIntegration
 
     /// <summary>Preflight before any loader change: the folder must be safe to write and the game
     /// must not be running from it. Never kills a process.</summary>
-    public TargetGuardResult Preflight(string folder)
+    public TargetGuardResult Preflight(string folder, string? launcherPath = null)
     {
         GameDetection detection = Detect(folder);
         if (!detection.IsGameFolder)
@@ -1420,10 +1511,16 @@ public sealed class GameIntegration
             return new TargetGuardResult(false, detection.Message, Array.Empty<string>());
         }
 
-        string[] names = Array.Empty<string>();
+        var names = new List<string>();
         if (!string.IsNullOrWhiteSpace(detection.LauncherPath))
         {
-            names = new[] { Path.GetFileName(detection.LauncherPath) };
+            names.Add(Path.GetFileName(detection.LauncherPath));
+        }
+
+        // A launcher outside the game folder can still hold the files open, so it is checked too.
+        if (!string.IsNullOrWhiteSpace(launcherPath))
+        {
+            names.Add(Path.GetFileName(launcherPath));
         }
 
         return TargetGuard.Check(detection.Folder, runningProcessPaths: null, names);

@@ -204,6 +204,7 @@ public sealed class WorkspaceSettingsTests
             LibraryKindFilter = "  ",
             LibrarySearch = null!,
             GamePath = "  C:\\Game  ",
+            LauncherPath = "  C:\\Launcher\\vodka.exe  ",
             AppliedProfile = "  Default ",
             SaveFolder = "  C:\\Saves  ",
         };
@@ -221,6 +222,7 @@ public sealed class WorkspaceSettingsTests
         Assert.Equal("All", settings.LibraryKindFilter);
         Assert.Equal("", settings.LibrarySearch);
         Assert.Equal(@"C:\Game", settings.GamePath);
+        Assert.Equal(@"C:\Launcher\vodka.exe", settings.LauncherPath);
         Assert.Equal("Default", settings.AppliedProfile);
         Assert.Equal(@"C:\Saves", settings.SaveFolder);
     }
@@ -261,6 +263,7 @@ public sealed class WorkspaceSettingsTests
         {
             TargetPath = @"C:\Target",
             GamePath = @"C:\Game",
+            LauncherPath = @"C:\Launcher\vodka.exe",
             AppliedProfile = "Default",
             FirstRunCompleted = true,
             WindowWidth = 1600,
@@ -281,6 +284,7 @@ public sealed class WorkspaceSettingsTests
 
         Assert.Equal("", settings.TargetPath);
         Assert.Equal("", settings.GamePath);
+        Assert.Equal("", settings.LauncherPath);
         Assert.Equal("", settings.AppliedProfile);
         Assert.False(settings.FirstRunCompleted);
         Assert.Equal(AppSettings.DefaultWindowWidth, settings.WindowWidth);

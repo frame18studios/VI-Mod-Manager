@@ -486,6 +486,11 @@ public sealed class GameIntegrationTests : IDisposable
             @"C:\Windows\explorer.exe",
             @"C:\Games\Install\darner.exe",
         }));
+        Assert.Equal(@"C:\Games\Install\darner.exe", GameIntegration.RunningGameExecutable(new[]
+        {
+            @"C:\Windows\explorer.exe",
+            @"C:\Games\Install\darner.exe",
+        }));
         Assert.Equal(@"D:\Port\Game", GameIntegration.RunningGameFolder(new[]
         {
             @"D:\Port\Game\game_scarlett_master.exe",
