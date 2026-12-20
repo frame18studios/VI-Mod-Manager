@@ -86,12 +86,27 @@ public partial class MainWindow
             gameInfo.Text = detection.Message;
         }, "soft chip", "Check the typed folder for a supported game");
         gameDetect.Margin = new Thickness(8, 0, 0, 0);
-        var gameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var gameRunning = Ui.BusyBtn("Use running", async () =>
+        {
+            string? folder = await Task.Run(() => _viewModel.RunningGameFolder());
+            if (folder is null)
+            {
+                gameInfo.Text = "No running game or launcher was found.";
+                return;
+            }
+
+            gameBox.Text = folder;
+            gameInfo.Text = "Detected from a running process: " + folder;
+        }, "ghost chip", "Fill the game folder from a running game");
+        gameRunning.Margin = new Thickness(8, 0, 0, 0);
+        var gameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
         gameRow.Children.Add(gameBox);
         Grid.SetColumn(gameBrowse, 1);
         gameRow.Children.Add(gameBrowse);
         Grid.SetColumn(gameDetect, 2);
         gameRow.Children.Add(gameDetect);
+        Grid.SetColumn(gameRunning, 3);
+        gameRow.Children.Add(gameRunning);
         body.Children.Add(Ui.FormField(
             "Game folder",
             "Optional. Used for the loader, launch and session tools on the Game page.",

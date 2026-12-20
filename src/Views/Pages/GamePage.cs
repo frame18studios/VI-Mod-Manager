@@ -88,6 +88,8 @@ public partial class MainWindow
         _gameFolderInfo = Ui.Muted("Choose a game folder, or use the target folder.", true, 11.5);
         folderBody.Children.Add(_gameFolderInfo);
         var folderLinks = new WrapPanel();
+        folderLinks.Children.Add(Spaced(Ui.BusyBtn("Use running game", UseRunningGameFolderAsync, "soft chip",
+            "Fill the path from a running game or launcher process")));
         folderLinks.Children.Add(Spaced(Ui.Btn("Open game folder", () =>
         {
             string folder = GameFolder();
@@ -239,6 +241,19 @@ public partial class MainWindow
             _gamePathBox.Text = chosen;
             DetectGameFolder();
         }
+    }
+
+    private async Task UseRunningGameFolderAsync()
+    {
+        string? folder = await Task.Run(() => _viewModel.RunningGameFolder());
+        if (folder is null)
+        {
+            Notify("No running game or launcher was found.", "info");
+            return;
+        }
+
+        _gamePathBox.Text = folder;
+        _gameFolderInfo.Text = "Detected from a running process: " + folder;
     }
 
     private void SaveGameFolder()
@@ -499,17 +514,33 @@ public partial class MainWindow
             return;
         }
 
-        var align = Ui.Btn("Use target folder", () =>
+        var useTarget = Ui.Btn("Use target for game", () =>
         {
             _gamePathBox.Text = target;
             SaveGameFolder();
         }, "soft chip", "Set the game folder to the deploy target");
+
+        var useGame = Ui.Btn("Use game for target", () =>
+        {
+            Settings.TargetPath = gamePath;
+            Settings.RememberTarget(gamePath);
+            _services.Settings.Save();
+            _guardPath = null;
+            RefreshTarget();
+            RefreshShellState();
+            RefreshGameIntegration();
+            Notify("Deploy target set to the game folder.", "good");
+        }, "ghost chip", "Deploy mods into the game folder");
+
+        var alignActions = Ui.HStack(6);
+        alignActions.Children.Add(useTarget);
+        alignActions.Children.Add(useGame);
         _gameFolderMismatch.Content = Ui.Banner(
             "warn",
             "Game folder differs from the deploy target",
             "Deployed mod files go to the target folder. The game only sees them when that folder is "
             + "where the game loads mods from, or after you copy them across.",
-            align);
+            alignActions);
     }
 
     private void RenderGameCompatibility(

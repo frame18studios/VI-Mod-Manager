@@ -166,6 +166,7 @@ public sealed class MainViewModel
     public bool GameRunning(string? folder) => Services.Game.IsGameRunning(folder);
     public GameLaunchResult LaunchGame(string folder) => Services.Game.Launch(folder);
     public IReadOnlyList<AsiPluginInfo> GamePlugins(string? folder) => Services.Game.ScanPlugins(folder);
+    public string? RunningGameFolder() => Services.Game.RunningGameFolder();
     public void SetGamePluginEnabled(string folder, string fileName, bool enabled) =>
         Services.Game.SetPluginEnabled(folder, fileName, enabled);
     public AsiLogSummary GameLogSummary(string? folder) => Services.Game.ReadLogSummary(folder);

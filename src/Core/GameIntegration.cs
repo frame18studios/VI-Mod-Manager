@@ -403,6 +403,57 @@ public sealed class GameIntegration
         return new GameLaunchResult(processId, launcher);
     }
 
+    /// <summary>
+    /// Best-effort folder of a running game or launcher process. Read-only: it only inspects
+    /// process module paths and never starts, stops or signals anything.
+    /// </summary>
+    public string? RunningGameFolder()
+    {
+        var paths = new List<string>();
+        foreach (Process process in Process.GetProcesses())
+        {
+            try
+            {
+                string? path = process.MainModule?.FileName;
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    paths.Add(path);
+                }
+            }
+            catch (Exception)
+            {
+                // Access denied or an exited process: keep looking, never signal it.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+
+        return RunningGameFolder(paths);
+    }
+
+    /// <summary>Pure pick from process paths, so the detection rule is testable.</summary>
+    public static string? RunningGameFolder(IEnumerable<string>? processPaths)
+    {
+        foreach (string path in processPaths ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                continue;
+            }
+
+            string name = Path.GetFileName(path);
+            if (string.Equals(name, "darner.exe", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "game_scarlett_master.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.GetDirectoryName(path);
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Lists `.asi` and `.asi.disabled` files beside the loader. Nothing is loaded.</summary>
     public IReadOnlyList<AsiPluginInfo> ScanPlugins(string? folder)
     {

@@ -437,6 +437,22 @@ public sealed class GameIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void RunningGameFolderComesFromALauncherOrGameProcess()
+    {
+        Assert.Equal(@"C:\Games\Install", GameIntegration.RunningGameFolder(new[]
+        {
+            @"C:\Windows\explorer.exe",
+            @"C:\Games\Install\darner.exe",
+        }));
+        Assert.Equal(@"D:\Port\Game", GameIntegration.RunningGameFolder(new[]
+        {
+            @"D:\Port\Game\game_scarlett_master.exe",
+        }));
+        Assert.Null(GameIntegration.RunningGameFolder(new[] { @"C:\Windows\explorer.exe" }));
+        Assert.Null(GameIntegration.RunningGameFolder(null));
+    }
+
+    [Fact]
     public void SetPluginEnabledRefusesTraversalCollisionsAndNonPlugins()
     {
         string folder = MakeDarnerFolder();
