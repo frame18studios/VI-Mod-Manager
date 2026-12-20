@@ -94,6 +94,11 @@ public static class PackageFetcher
         "/releases/(?:[^\"'<>\\s]*/)?download/",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    // GitHub lazy-loads the asset list with <include-fragment src=".../expanded_assets/...">.
+    private static readonly Regex IncludeFragmentPattern = new(
+        "<include-fragment\\b[^>]*\\bsrc\\s*=\\s*[\"'](?<src>[^\"']+)[\"']",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly Regex DriveIdPattern = new(
         "(?:[?&]id=|/file/d/)(?<id>[A-Za-z0-9_-]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -802,8 +807,26 @@ public static class PackageFetcher
             return asset;
         }
 
-        // The release page often hides the asset list behind an expanded_assets fragment; read
-        // that fragment page as well, still without running scripts or signing in.
+        // Modern release pages lazy-load the asset list through an include-fragment element.
+        foreach (Match match in IncludeFragmentPattern.Matches(html))
+        {
+            Uri? fragment = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["src"].Value));
+            if (fragment is null
+                || !fragment.AbsolutePath.Contains("/expanded_assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
+            asset = FirstGitHubAsset(fragment, fragmentHtml);
+            if (asset is not null)
+            {
+                return asset;
+            }
+        }
+
+        // Older pages expose the same fragment as a plain anchor; read it without running
+        // scripts or signing in.
         foreach (Match match in AnchorPattern.Matches(html))
         {
             Uri? fragment = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
@@ -813,7 +836,11 @@ public static class PackageFetcher
             }
 
             string fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
-            return FirstGitHubAsset(fragment, fragmentHtml);
+            asset = FirstGitHubAsset(fragment, fragmentHtml);
+            if (asset is not null)
+            {
+                return asset;
+            }
         }
 
         return null;
@@ -821,6 +848,7 @@ public static class PackageFetcher
 
     private static Uri? FirstGitHubAsset(Uri page, string html)
     {
+        Uri? fallback = null;
         foreach (Match match in AnchorPattern.Matches(html))
         {
             Uri? absolute = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
@@ -831,10 +859,19 @@ public static class PackageFetcher
                 continue;
             }
 
-            return absolute;
+            string path = absolute.AbsolutePath;
+            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".oiv", StringComparison.OrdinalIgnoreCase))
+            {
+                return absolute;
+            }
+
+            fallback ??= absolute;
         }
 
-        return null;
+        return fallback;
     }
 
     private static bool IsSourceArchive(Uri candidate, string label)

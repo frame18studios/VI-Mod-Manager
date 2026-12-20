@@ -353,6 +353,34 @@ public sealed class DownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task GitHubLazyAssetFragmentIsRead()
+    {
+        // Modern release pages lazy-load assets with <include-fragment src="...">, not an anchor.
+        const string tagPage = "<html><include-fragment loading='lazy' "
+            + "src='https://github.com/owner/repo/releases/expanded_assets/v1'></include-fragment></html>";
+        const string fragment = "<html>"
+            + "<a href='/owner/repo/archive/refs/tags/v1.zip'>Source code (zip)</a>"
+            + "<a href='/owner/repo/releases/download/v1/mod.zip'>mod.zip</a></html>";
+
+        using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                request.RequestUri!.AbsolutePath.Contains("expanded_assets", StringComparison.Ordinal)
+                    ? fragment
+                    : tagPage,
+                Encoding.UTF8,
+                "text/html"),
+            RequestMessage = request,
+        }));
+
+        PageProbe probe = await PackageFetcher.ProbeAsync(
+            "https://github.com/owner/repo/releases/tag/v1", CancellationToken.None, client);
+
+        Assert.NotNull(probe.Download);
+        Assert.EndsWith("/releases/download/v1/mod.zip", probe.Download!.AbsolutePath, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AutoLimitAndSettingsDefaultsAreExplicit()
     {
         var settings = new AppSettings();
