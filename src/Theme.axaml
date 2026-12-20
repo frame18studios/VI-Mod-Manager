@@ -172,6 +172,12 @@
     <Setter Property="Background" Value="Transparent" />
   </Style>
 
+  <!-- Row receiving a dragged load-order entry. -->
+  <Style Selector="Border.drop-target">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+  </Style>
+
   <Style Selector="Border.preset-card">
     <Setter Property="Background" Value="{DynamicResource FieldBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
