@@ -1030,6 +1030,17 @@ public partial class MainWindow
         aboutBody.Children.Add(Ui.Muted(AppInfo.SigningStatus, true, 11.5));
         root.Children.Add(aboutCard);
 
+        var (updateCard, updateBody) = SectionCard("Updates", "This app does not update itself");
+        updateBody.Children.Add(Ui.Muted(
+            "There is no auto-updater and no background network. New builds are published on the releases page; "
+            + "download the EXE and verify it against SHA256SUMS.txt.",
+            true, 11.5));
+        var releases = Ui.Btn("Open releases page", () => OpenUrlInBrowser(
+            "https://github.com/frame18studios/VI-Mod-Manager/releases"), "soft chip");
+        releases.HorizontalAlignment = HorizontalAlignment.Left;
+        updateBody.Children.Add(releases);
+        root.Children.Add(updateCard);
+
         var (formatCard, formatBody) = SectionCard("Supported formats");
         formatBody.Children.Add(FormatRow("Packages", ".zip with vmm-manifest.json (current) or vi-mod.json (legacy); .7z and .rar unpack on import; folders; single files"));
         formatBody.Children.Add(FormatRow("Links", "Direct archive links, or a mod page read once to find its file"));

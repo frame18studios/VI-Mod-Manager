@@ -264,21 +264,9 @@ public partial class MainWindow : Window
         versionBadge.Margin = new Thickness(0, 8, 0, 0);
         versionBadge.HorizontalAlignment = HorizontalAlignment.Left;
 
-        var brandBody = Ui.VStack(0);
-        brandBody.Children.Add(brand);
-        brandBody.Children.Add(versionBadge);
-        var brandCard = new Border
-        {
-            Child = brandBody,
-            Padding = new Thickness(12, 11),
-            CornerRadius = new CornerRadius(14),
-            Background = Ui.Brush("HeroBrush"),
-            BorderBrush = Ui.Brush("AccentLineBrush"),
-            BorderThickness = new Thickness(1),
-        };
-
         var top = Ui.VStack(2);
-        top.Children.Add(brandCard);
+        top.Children.Add(brand);
+        top.Children.Add(versionBadge);
         top.Children.Add(Ui.Rule(10, 2));
 
         // All eight destinations stay reachable on a short window: the link list scrolls while

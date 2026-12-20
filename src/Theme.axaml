@@ -34,7 +34,7 @@
     <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontH2}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH2Line}" />
-    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="FontWeight" Value="Bold" />
   </Style>
 
   <Style Selector="TextBlock.kicker">

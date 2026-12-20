@@ -1374,6 +1374,29 @@ public partial class MainWindow
         });
     }
 
+    /// <summary>Opens an http(s) address in the user's browser. No network from the app itself.</summary>
+    private static void OpenUrlInBrowser(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // No browser handler: nothing changes on disk.
+        }
+    }
+
     /// <summary>Opens Explorer with the file or folder selected, falling back to its parent folder.</summary>
     private static void RevealInExplorer(string path)
     {
