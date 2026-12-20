@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using ViModManager.Core;
 using ViModManager.Models;
 
@@ -26,6 +27,11 @@ public partial class MainWindow
     private Button _gameBuildButton = null!;
     private StackPanel _gameCompatPanel = null!;
     private StackPanel _gamePluginsPanel = null!;
+    private StackPanel _gameReadinessPanel = null!;
+    private TextBox _gamePluginFilter = null!;
+    private ContentControl _gameFolderMismatch = null!;
+    private IReadOnlyList<AsiPluginInfo> _gamePlugins = Array.Empty<AsiPluginInfo>();
+    private AsiLogSummary _gameLastLog = new(0, 0, "", Array.Empty<string>());
     private TextBox _gameLogTail = null!;
 
     private TextBox _saveFolderBox = null!;
@@ -79,7 +85,38 @@ public partial class MainWindow
         folderBody.Children.Add(folderRow);
         _gameFolderInfo = Ui.Muted("Choose a game folder, or use the target folder.", true, 11.5);
         folderBody.Children.Add(_gameFolderInfo);
+        var folderLinks = new WrapPanel();
+        folderLinks.Children.Add(Spaced(Ui.Btn("Open game folder", () =>
+        {
+            string folder = GameFolder();
+            if (folder.Length > 0 && Directory.Exists(folder))
+            {
+                OpenFolderInExplorer(folder);
+            }
+        }, "ghost chip")));
+        folderLinks.Children.Add(Spaced(Ui.Btn("Open loader folder", () =>
+        {
+            string folder = GameFolder();
+            if (folder.Length == 0)
+            {
+                return;
+            }
+
+            string loader = Path.Combine(folder, GameIntegration.LogFolderName);
+            if (Directory.Exists(loader))
+            {
+                OpenFolderInExplorer(loader);
+            }
+            else
+            {
+                Notify("The loader folder does not exist yet: install the loader first.", "info");
+            }
+        }, "ghost chip", "Config and log written by the VIMM loader")));
+        folderBody.Children.Add(folderLinks);
         root.Children.Add(folderCard);
+
+        _gameFolderMismatch = new ContentControl();
+        root.Children.Add(_gameFolderMismatch);
 
         var (gameCard, gameBody) = SectionCard("Loader and launch");
         gameBody.Children.Add(Ui.Muted(
@@ -87,6 +124,8 @@ public partial class MainWindow
             + "and keeps its config and log in the VIMM folder. "
             + "Game data and .asi files are never changed here.",
             true, 11.5));
+        _gameReadinessPanel = Ui.VStack(4);
+        gameBody.Children.Add(Ui.Inset(_gameReadinessPanel, new Thickness(12)));
         _gamePreflightHost = new ContentControl();
         gameBody.Children.Add(_gamePreflightHost);
         _gameInfo = Ui.Muted("Choose a game folder to detect the compatibility layer.", true, 11.5);
@@ -128,6 +167,9 @@ public partial class MainWindow
         root.Children.Add(compatCard);
 
         var (pluginsCard, pluginsBody) = SectionCard("Plugins in the game folder");
+        _gamePluginFilter = Ui.Search("Filter plugins…", _ => RenderGamePlugins(_gamePlugins, _gameLastLog));
+        _gamePluginFilter.Margin = new Thickness(0, 0, 0, 8);
+        pluginsBody.Children.Add(_gamePluginFilter);
         _gamePluginsPanel = Ui.VStack(6);
         pluginsBody.Children.Add(_gamePluginsPanel);
         root.Children.Add(pluginsCard);
@@ -331,7 +373,101 @@ public partial class MainWindow
         _gameBuildButton.IsEnabled = currentStatus.GameDetected;
 
         RenderGameCompatibility(snapshot.Build, snapshot.Compatibility);
-        RenderGamePlugins(snapshot.Preflight.Plugins);
+        RenderGamePlugins(snapshot.Preflight.Plugins, snapshot.Preflight.Log);
+        RenderGameReadiness(snapshot, path);
+        UpdateGameFolderMismatch(path);
+    }
+
+    private void RenderGameReadiness(GameIntegrationSnapshot snapshot, string gamePath)
+    {
+        if (_gameReadinessPanel is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_gameReadinessPanel);
+        AsiLoaderStatus status = snapshot.Preflight.Status;
+        AsiConfig config = snapshot.Preflight.Config;
+        string target = Settings.TargetPath.Trim();
+        bool aligned = gamePath.Length > 0 && target.Length > 0
+            && string.Equals(Path.TrimEndingDirectorySeparator(gamePath),
+                Path.TrimEndingDirectorySeparator(target), StringComparison.OrdinalIgnoreCase);
+        bool loaderOk = status.LoaderPresent && status.LoaderMatches;
+        string save = Settings.SaveFolder.Trim();
+        bool saveOk = save.Length > 0 && Directory.Exists(save);
+        bool buildOk = snapshot.Build is not null && snapshot.Build.Label.Length > 0;
+
+        AddReadinessRow("Game folder", status.GameDetected,
+            status.GameDetected ? status.Folder : "Not detected - set it above.",
+            warningWhenOff: true);
+        AddReadinessRow("Deploy target matches game folder", aligned,
+            aligned ? target : "Deployed files may not reach the game.",
+            warningWhenOff: true);
+        AddReadinessRow("Loader installed", loaderOk,
+            loaderOk ? status.HostName : "Not installed or a different build.",
+            warningWhenOff: false);
+        AddReadinessRow("Loader mode",
+            !config.SafeMode && !config.ProbeMode,
+            config.SafeMode ? "Safe mode: nothing loads." : config.ProbeMode ? "Probe only: nothing loads." : "Loading .asi files.",
+            warningWhenOff: true);
+        AddReadinessRow("Plugins", snapshot.Preflight.Plugins.Count > 0,
+            $"{snapshot.Preflight.Plugins.Count(item => item.Enabled)} of {snapshot.Preflight.Plugins.Count} enabled.",
+            warningWhenOff: false);
+        AddReadinessRow("Last loader run", snapshot.Preflight.Log.Failed == 0,
+            snapshot.Preflight.Log.Failed == 0
+                ? (snapshot.Preflight.Log.Loaded > 0 ? $"{snapshot.Preflight.Log.Loaded} loaded." : "No run recorded yet.")
+                : $"{snapshot.Preflight.Log.Failed} plugin(s) failed.",
+            warningWhenOff: true);
+        AddReadinessRow("Save folder", saveOk,
+            saveOk ? save : "Not set - use the Saves tab.",
+            warningWhenOff: false);
+        AddReadinessRow("Game build labelled", buildOk,
+            buildOk ? snapshot.Build!.Label : "Label it below for compatibility checks.",
+            warningWhenOff: false);
+    }
+
+    private void AddReadinessRow(string label, bool ok, string detail, bool warningWhenOff)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var icon = Icons.Tinted(ok ? Icons.Check : warningWhenOff ? Icons.Warning : Icons.Info, 13,
+            ok ? "GoodBrush" : warningWhenOff ? "WarnBrush" : "MutedBrush");
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(icon);
+        var text = Ui.Muted(label + (detail.Length > 0 ? " · " + detail : ""), true, 11);
+        text.Margin = new Thickness(8, 0, 0, 0);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        _gameReadinessPanel.Children.Add(row);
+    }
+
+    private void UpdateGameFolderMismatch(string gamePath)
+    {
+        if (_gameFolderMismatch is null)
+        {
+            return;
+        }
+
+        string target = Settings.TargetPath.Trim();
+        if (gamePath.Length == 0 || target.Length == 0
+            || string.Equals(Path.TrimEndingDirectorySeparator(gamePath),
+                Path.TrimEndingDirectorySeparator(target), StringComparison.OrdinalIgnoreCase))
+        {
+            _gameFolderMismatch.Content = null;
+            return;
+        }
+
+        var align = Ui.Btn("Use target folder", () =>
+        {
+            _gamePathBox.Text = target;
+            SaveGameFolder();
+        }, "soft chip", "Set the game folder to the deploy target");
+        _gameFolderMismatch.Content = Ui.Banner(
+            "warn",
+            "Game folder differs from the deploy target",
+            "Deployed mod files go to the target folder. The game only sees them when that folder is "
+            + "where the game loads mods from, or after you copy them across.",
+            align);
     }
 
     private void RenderGameCompatibility(
@@ -389,48 +525,214 @@ public partial class MainWindow
         }
     }
 
-    private void RenderGamePlugins(IReadOnlyList<AsiPluginInfo> plugins)
+    private void RenderGamePlugins(IReadOnlyList<AsiPluginInfo> plugins, AsiLogSummary log)
     {
         if (_gamePluginsPanel is null)
         {
             return;
         }
 
+        _gamePlugins = plugins;
+        _gameLastLog = log;
         Ui.Clear(_gamePluginsPanel);
+
+        string query = _gamePluginFilter?.Text?.Trim() ?? "";
+        var filtered = plugins
+            .Where(plugin => query.Length == 0
+                || plugin.FileName.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
         if (plugins.Count == 0)
         {
             _gamePluginsPanel.Children.Add(Ui.Muted("No .asi plugins in this folder.", true, 11));
             return;
         }
 
-        foreach (AsiPluginInfo plugin in plugins.Take(30))
+        if (filtered.Count == 0)
         {
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
-            row.Children.Add(Ui.Mono(plugin.FileName, true));
-            Border badge = Ui.Badge(plugin.Enabled ? "Enabled" : "Disabled", plugin.Enabled ? "good" : "warn");
-            badge.Margin = new Thickness(8, 0);
-            Grid.SetColumn(badge, 1);
-            row.Children.Add(badge);
-            var size = Ui.Muted(FormatBytes(plugin.Bytes), false, 11);
-            size.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(size, 2);
-            row.Children.Add(size);
-
-            AsiPluginInfo captured = plugin;
-            var move = Ui.HStack(4);
-            move.Margin = new Thickness(8, 0, 0, 0);
-            move.Children.Add(Ui.IconBtn("↑", () => Ui.RunGuarded(this, "Plugin order",
-                () => MovePluginAsync(captured, -1)), "Move earlier in the load order"));
-            move.Children.Add(Ui.IconBtn("↓", () => Ui.RunGuarded(this, "Plugin order",
-                () => MovePluginAsync(captured, 1)), "Move later in the load order"));
-            Grid.SetColumn(move, 3);
-            row.Children.Add(move);
-            _gamePluginsPanel.Children.Add(row);
+            _gamePluginsPanel.Children.Add(Ui.Muted("No plugin matches that filter.", true, 11));
+            return;
         }
 
-        if (plugins.Count > 30)
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string failure in log.Failures)
         {
-            _gamePluginsPanel.Children.Add(Ui.Muted($"+{plugins.Count - 30} more plugin(s).", true, 11));
+            foreach (AsiPluginInfo plugin in plugins)
+            {
+                if (failure.Contains(plugin.FileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    failed.Add(plugin.FileName);
+                }
+            }
+        }
+
+        foreach (AsiPluginInfo plugin in filtered.Take(50))
+        {
+            var info = Ui.VStack(2);
+            var title = Ui.HStack(6);
+            title.Children.Add(Ui.Text(plugin.FileName, null, true, 12.5, FontWeight.SemiBold));
+            title.Children.Add(Ui.Badge(plugin.Enabled ? "Enabled" : "Disabled",
+                plugin.Enabled ? "good" : "warn"));
+            if (failed.Contains(plugin.FileName))
+            {
+                title.Children.Add(Ui.Badge("Failed last run", "danger"));
+            }
+
+            info.Children.Add(title);
+
+            var meta = new List<string> { FormatBytes(plugin.Bytes) };
+            if (plugin.Sha256.Length > 0)
+            {
+                meta.Add("sha256 " + plugin.Sha256[..12] + "…");
+            }
+
+            if (plugin.LastWrite != default)
+            {
+                meta.Add(plugin.LastWrite.ToString("yyyy-MM-dd"));
+            }
+
+            string provider = PluginProvider(plugin);
+            meta.Add(provider.Length > 0 ? "From: " + provider : "No deployed mod provides it");
+            info.Children.Add(Ui.Muted(string.Join(" · ", meta), true, 10.5));
+
+            AsiPluginInfo captured = plugin;
+            var actions = Ui.HStack(4);
+            actions.VerticalAlignment = VerticalAlignment.Center;
+            actions.Children.Add(Ui.Btn(plugin.Enabled ? "Disable" : "Enable",
+                () => Ui.RunGuarded(this, "Plugin state",
+                    () => SetPluginEnabledAsync(captured, !captured.Enabled)),
+                plugin.Enabled ? "soft chip" : "ghost chip",
+                plugin.Enabled ? "Rename to .asi.disabled" : "Rename back to .asi"));
+            actions.Children.Add(Ui.IconBtn("↑", () => Ui.RunGuarded(this, "Plugin order",
+                () => MovePluginAsync(captured, -1)), "Move earlier in the load order"));
+            actions.Children.Add(Ui.IconBtn("↓", () => Ui.RunGuarded(this, "Plugin order",
+                () => MovePluginAsync(captured, 1)), "Move later in the load order"));
+
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            row.Children.Add(info);
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+            _gamePluginsPanel.Children.Add(Ui.Inset(row, new Thickness(11, 8)));
+        }
+
+        if (filtered.Count > 50)
+        {
+            _gamePluginsPanel.Children.Add(Ui.Muted($"+{filtered.Count - 50} more plugin(s).", true, 11));
+        }
+
+        var failedEnabled = plugins
+            .Where(plugin => plugin.Enabled && failed.Contains(plugin.FileName))
+            .ToList();
+        if (failedEnabled.Count > 0)
+        {
+            var bulk = Ui.Btn($"Disable {failedEnabled.Count} failed plugin(s)",
+                () => Ui.RunGuarded(this, "Disable failed plugins",
+                    () => DisableFailedPluginsAsync(failedEnabled)),
+                "danger chip",
+                "Rename each failed plugin to .asi.disabled after confirmation");
+            bulk.HorizontalAlignment = HorizontalAlignment.Left;
+            bulk.Margin = new Thickness(0, 6, 0, 0);
+            _gamePluginsPanel.Children.Add(bulk);
+        }
+    }
+
+    private async Task DisableFailedPluginsAsync(IReadOnlyList<AsiPluginInfo> failedPlugins)
+    {
+        bool confirmed = await Dialogs.Confirm(this, "Disable failed plugins",
+            $"Disable {failedPlugins.Count} plugin(s) that failed in the last run?\n\n"
+            + string.Join("\n", failedPlugins.Take(8).Select(plugin => "• " + plugin.FileName))
+            + "\n\nFiles are renamed to .asi.disabled; nothing is deleted.",
+            "Disable", true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        string path = GameFolder();
+        int done = 0;
+        var errors = new List<string>();
+        BeginBusy("Disabling failed plugins…");
+        try
+        {
+            foreach (AsiPluginInfo plugin in failedPlugins)
+            {
+                try
+                {
+                    await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.FileName, false));
+                    done++;
+                }
+                catch (Exception exception) when (
+                    exception is PackageException or IOException or UnauthorizedAccessException
+                        or InvalidOperationException or FileNotFoundException)
+                {
+                    errors.Add(plugin.FileName + ": " + exception.Message);
+                }
+            }
+        }
+        finally
+        {
+            EndBusy();
+        }
+
+        RefreshGameIntegration();
+        Notify($"Disabled {done} plugin(s).", errors.Count == 0 ? "good" : "warn");
+        if (errors.Count > 0)
+        {
+            await Dialogs.Info(this, "Some plugins were not disabled",
+                string.Join("\n", errors.Take(8)));
+        }
+    }
+
+    private string PluginProvider(AsiPluginInfo plugin)
+    {
+        string name = plugin.FileName.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase)
+            ? plugin.FileName[..^".disabled".Length]
+            : plugin.FileName;
+        foreach (ModRecord mod in _viewModel.Mods)
+        {
+            foreach (InstalledFile file in mod.InstalledFiles)
+            {
+                if (string.Equals(Path.GetFileName(file.Destination), name,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return mod.Name;
+                }
+            }
+        }
+
+        return "";
+    }
+
+    private async Task SetPluginEnabledAsync(AsiPluginInfo plugin, bool enabled)
+    {
+        string baseName = plugin.FileName.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase)
+            ? plugin.FileName[..^".disabled".Length]
+            : plugin.FileName;
+        string targetName = enabled ? baseName : baseName + ".disabled";
+        bool confirmed = await Dialogs.Confirm(this,
+            enabled ? "Enable plugin" : "Disable plugin",
+            $"Rename “{plugin.FileName}” to “{targetName}”?\n\n"
+            + (enabled
+                ? "The loader will load it on the next run."
+                : "The loader will skip it on the next run.")
+            + " No file contents are changed.",
+            enabled ? "Enable" : "Disable");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        string path = GameFolder();
+        try
+        {
+            await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.FileName, enabled));
+            RefreshGameIntegration();
+            Notify($"{(enabled ? "Enabled" : "Disabled")} {plugin.FileName}.", "good");
+        }
+        catch (Exception exception) when (
+            exception is PackageException or IOException or UnauthorizedAccessException
+                or InvalidOperationException or FileNotFoundException)
+        {
+            await Dialogs.Info(this, "Could not change the plugin", exception.Message);
         }
     }
 
@@ -755,6 +1057,16 @@ public partial class MainWindow
             "Backing up copies the save folder into the data root. Restoring verifies every file first and "
             + "backs up the current saves before writing, so it is reversible.",
             true, 11.5));
+        backupBody.Children.Add(Ui.Toggle(
+            "Back up saves before switching profiles",
+            Settings.BackupSavesBeforeProfileSwitch,
+            value =>
+            {
+                Settings.BackupSavesBeforeProfileSwitch = value;
+                _services.Settings.Save();
+            },
+            "Uses the save folder above when it exists. The backup is stored under the profile being switched to.",
+            "On", "Off"));
         _saveProfileCombo = Ui.Drop(new[] { "Default" }, "Default", _ => RefreshSaves(), "Profile to back up");
         _saveProfileCombo.HorizontalAlignment = HorizontalAlignment.Left;
         _saveProfileCombo.MinWidth = 220;

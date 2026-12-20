@@ -1126,6 +1126,33 @@ public partial class MainWindow
             return;
         }
 
+        if (Settings.BackupSavesBeforeProfileSwitch)
+        {
+            string saveFolder = Settings.SaveFolder.Trim();
+            if (saveFolder.Length > 0 && Directory.Exists(saveFolder))
+            {
+                string profileId = string.IsNullOrWhiteSpace(profile.Id) ? profile.Name : profile.Id;
+                try
+                {
+                    await Task.Run(() => _services.Manager.SaveGames.Backup(
+                        profileId, saveFolder, $"before switch to {profile.Name}"));
+                }
+                catch (Exception exception) when (
+                    exception is IOException or UnauthorizedAccessException or InvalidOperationException
+                        or DirectoryNotFoundException)
+                {
+                    bool proceed = await Dialogs.Confirm(this, "Save backup failed",
+                        "The saves could not be backed up: " + exception.Message
+                        + "\n\nSwitch the profile anyway?",
+                        "Switch anyway", true);
+                    if (!proceed)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
         BeginBusy($"Switching to {profile.Name}\u2026");
         try
         {

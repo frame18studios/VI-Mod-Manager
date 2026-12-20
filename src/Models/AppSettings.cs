@@ -79,6 +79,8 @@ public sealed class AppSettings
     public string LibrarySort { get; set; } = "Load order";
     /// <summary>Last save folder used by Game → Saves (local path, never uploaded).</summary>
     public string SaveFolder { get; set; } = "";
+    /// <summary>Copy the save folder into the target profile's backups before a profile switch.</summary>
+    public bool BackupSavesBeforeProfileSwitch { get; set; }
 
     // ---- behaviour --------------------------------------------------------
     public bool ConfirmDelete { get; set; } = true;
@@ -210,6 +212,7 @@ public sealed class AppSettings
         LibraryStatusFilter = "All";
         LibrarySort = "Load order";
         SaveFolder = "";
+        BackupSavesBeforeProfileSwitch = false;
         ConfirmDelete = true;
         ConfirmUnload = true;
         AutoVerifyImport = true;

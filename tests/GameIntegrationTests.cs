@@ -418,6 +418,39 @@ public sealed class GameIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void SetPluginEnabledRenamesOnlyThePluginFile()
+    {
+        string folder = MakeDarnerFolder();
+        string plugin = Path.Combine(folder, "a.asi");
+        File.WriteAllText(plugin, "x");
+
+        var game = new GameIntegration(LoaderImage(0x6B));
+        game.SetPluginEnabled(folder, "a.asi", false);
+
+        Assert.False(File.Exists(plugin));
+        Assert.True(File.Exists(plugin + ".disabled"));
+        Assert.Equal("x", File.ReadAllText(plugin + ".disabled"));
+
+        game.SetPluginEnabled(folder, "a.asi.disabled", true);
+        Assert.True(File.Exists(plugin));
+        Assert.False(File.Exists(plugin + ".disabled"));
+    }
+
+    [Fact]
+    public void SetPluginEnabledRefusesTraversalCollisionsAndNonPlugins()
+    {
+        string folder = MakeDarnerFolder();
+        File.WriteAllText(Path.Combine(folder, "a.asi"), "x");
+        File.WriteAllText(Path.Combine(folder, "a.asi.disabled"), "y");
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "z");
+
+        var game = new GameIntegration(LoaderImage(0x6B));
+        Assert.Throws<PackageException>(() => game.SetPluginEnabled(folder, "..\\evil.asi", false));
+        Assert.Throws<PackageException>(() => game.SetPluginEnabled(folder, "a.asi", false));
+        Assert.Throws<PackageException>(() => game.SetPluginEnabled(folder, "notes.txt", false));
+    }
+
+    [Fact]
     public void LogSummaryCountsLoadedAndFailed()
     {
         string folder = MakeDarnerFolder();

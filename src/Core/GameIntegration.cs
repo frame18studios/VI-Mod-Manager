@@ -52,7 +52,12 @@ public sealed record AsiLoaderRemoveResult(
 public sealed record GameLaunchResult(int ProcessId, string Executable);
 
 /// <summary>One `.asi` file found beside the loader. Nothing is executed to list it.</summary>
-public sealed record AsiPluginInfo(string FileName, bool Enabled, long Bytes);
+public sealed record AsiPluginInfo(
+    string FileName,
+    bool Enabled,
+    long Bytes,
+    string Sha256 = "",
+    DateTime LastWrite = default);
 
 /// <summary>Counts parsed from the loader's local log; no file contents are uploaded.</summary>
 public sealed record AsiLogSummary(
@@ -419,16 +424,21 @@ public sealed class GameIntegration
                 }
 
                 long bytes = 0;
+                string sha = "";
+                DateTime lastWrite = default;
                 try
                 {
-                    bytes = new FileInfo(path).Length;
+                    var file = new FileInfo(path);
+                    bytes = file.Length;
+                    lastWrite = file.LastWriteTime;
+                    sha = Hashing.Sha256File(path);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    // Size is informational; an unreadable file is still listed by name.
+                    // Size and hash are informational; an unreadable file is still listed by name.
                 }
 
-                plugins.Add(new AsiPluginInfo(name, !disabled, bytes));
+                plugins.Add(new AsiPluginInfo(name, !disabled, bytes, sha, lastWrite));
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -439,6 +449,74 @@ public sealed class GameIntegration
         return plugins
             .OrderBy(plugin => plugin.FileName, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Renames one plugin between <c>.asi</c> and <c>.asi.disabled</c>. File names only: no loader
+    /// change, no code execution, and nothing is deleted. Refused while the game is running.
+    /// </summary>
+    public void SetPluginEnabled(string? folder, string fileName, bool enabled)
+    {
+        GameDetection detection = Detect(folder);
+        if (!detection.IsGameFolder)
+        {
+            throw new PackageException(detection.Message);
+        }
+
+        string name = Path.GetFileName(fileName ?? "");
+        if (name.Length == 0 || !string.Equals(name, fileName, StringComparison.Ordinal)
+            || name.Contains("..", StringComparison.Ordinal))
+        {
+            throw new PackageException("A plugin name must be a bare file name.");
+        }
+
+        if (IsGameRunning(detection.Folder))
+        {
+            throw new PackageException("Close the game first: its plugins are locked while it runs.");
+        }
+
+        string baseName = name.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase)
+            ? name[..^".disabled".Length]
+            : name;
+        if (!baseName.EndsWith(".asi", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new PackageException("Only an .asi plugin can be enabled or disabled.");
+        }
+
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(detection.Folder));
+        string source = Path.Combine(root, name);
+        string destination = Path.Combine(root, enabled ? baseName : baseName + ".disabled");
+        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(source)), root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new PackageException("The plugin must be directly inside the game folder.");
+        }
+
+        if (!File.Exists(source))
+        {
+            throw new FileNotFoundException("That plugin no longer exists: " + name);
+        }
+
+        if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (File.Exists(destination))
+        {
+            throw new PackageException("Cannot rename: " + Path.GetFileName(destination) + " already exists.");
+        }
+
+        try
+        {
+            File.Move(source, destination);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PackageException("Could not rename the plugin: " + exception.Message);
+        }
+
+        RecordSession(detection.Folder, detection.HostName,
+            enabled ? "plugin enabled" : "plugin disabled", Path.GetFileName(destination));
     }
 
     /// <summary>Counts loaded/failed lines in the loader log. Read-only and local.</summary>
