@@ -300,6 +300,23 @@ public static class ThemeManager
                 }
                 : new SolidColorBrush(accent);
 
+            if (settings.AccentGradient)
+            {
+                // A soft accent wash behind the whole window; it falls back to the flat
+                // background when the toggle is off.
+                app.Resources["BgBrush"] = new LinearGradientBrush
+                {
+                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                    EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
+                    GradientStops = new GradientStops
+                    {
+                        new GradientStop(background, 0),
+                        new GradientStop(Mix(background, accent, light ? 0.05 : 0.12), 0.55),
+                        new GradientStop(Mix(background, accentAlt, light ? 0.04 : 0.09), 1),
+                    },
+                };
+            }
+
             ApplyTypeScale(settings.FontSize);
 
             (double sidebar, double hero, double panelR, double card, double control, double chip) = settings.CornerStyle switch

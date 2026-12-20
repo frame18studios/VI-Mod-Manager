@@ -360,7 +360,8 @@ public partial class MainWindow
                 settings.AccentGradient = value;
                 ApplyAndSaveTheme();
             });
-        body.Children.Add(ToggleRow("Gradient accents", "Blend both accents across buttons and rails.",
+        body.Children.Add(ToggleRow("Gradient accents",
+            "Blend both accents across buttons, rails and the window background.",
             _gradientToggle));
 
         return card;
