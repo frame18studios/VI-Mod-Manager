@@ -57,7 +57,9 @@ public sealed record AsiPluginInfo(
     bool Enabled,
     long Bytes,
     string Sha256 = "",
-    DateTime LastWrite = default);
+    DateTime LastWrite = default,
+    string Description = "",
+    string FileVersion = "");
 
 /// <summary>Counts parsed from the loader's local log; no file contents are uploaded.</summary>
 public sealed record AsiLogSummary(
@@ -426,19 +428,26 @@ public sealed class GameIntegration
                 long bytes = 0;
                 string sha = "";
                 DateTime lastWrite = default;
+                string description = "";
+                string fileVersion = "";
                 try
                 {
                     var file = new FileInfo(path);
                     bytes = file.Length;
                     lastWrite = file.LastWriteTime;
                     sha = Hashing.Sha256File(path);
+                    FileVersionInfo version = FileVersionInfo.GetVersionInfo(path);
+                    description = version.FileDescription?.Trim() ?? "";
+                    fileVersion = version.FileVersion?.Trim() ?? "";
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                catch (Exception exception) when (
+                    exception is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     // Size and hash are informational; an unreadable file is still listed by name.
                 }
 
-                plugins.Add(new AsiPluginInfo(name, !disabled, bytes, sha, lastWrite));
+                plugins.Add(new AsiPluginInfo(name, !disabled, bytes, sha, lastWrite,
+                    description, fileVersion));
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

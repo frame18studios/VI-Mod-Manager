@@ -134,6 +134,13 @@ loader log run (loaded/failed) with a bounded copyable tail, edits `safe_mode` a
 (length, write time, capped SHA-256) is recorded with each session; a later change is reported as a
 possible game update. Launching the game is an explicit, confirmed action and is never automatic.
 
+The plugin list shows each `.asi` file with its enabled state, size, version metadata, SHA-256, the
+deployed mod that provides it (when one does) and any failure recorded in the last loader run.
+Enable/disable renames only between `.asi` and `.asi.disabled` (refused while the game runs), and
+failed plugins can be disabled in one confirmed step. A readiness checklist summarizes the folder,
+loader, mode, plugins, last run, save folder and build label, and warns when the deploy target and
+the game folder are different directories.
+
 ## Build
 
 ```powershell

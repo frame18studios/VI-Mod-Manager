@@ -580,6 +580,11 @@ public partial class MainWindow
             info.Children.Add(title);
 
             var meta = new List<string> { FormatBytes(plugin.Bytes) };
+            if (plugin.FileVersion.Length > 0)
+            {
+                meta.Add("v" + plugin.FileVersion);
+            }
+
             if (plugin.Sha256.Length > 0)
             {
                 meta.Add("sha256 " + plugin.Sha256[..12] + "…");
@@ -593,6 +598,10 @@ public partial class MainWindow
             string provider = PluginProvider(plugin);
             meta.Add(provider.Length > 0 ? "From: " + provider : "No deployed mod provides it");
             info.Children.Add(Ui.Muted(string.Join(" · ", meta), true, 10.5));
+            if (plugin.Description.Length > 0)
+            {
+                info.Children.Add(Ui.Muted(plugin.Description, true, 10.5));
+            }
 
             AsiPluginInfo captured = plugin;
             var actions = Ui.HStack(4);
