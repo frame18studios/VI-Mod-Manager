@@ -23,6 +23,7 @@ public partial class MainWindow
             AppLog.Info("Startup: window opened; building the first page.");
             Go(_pageIndex);
             AppLog.Info($"Startup: first page ready in {watch.ElapsedMilliseconds} ms.");
+            ApplyWindowChrome();
             if (Settings.ShouldShowFirstRun())
             {
                 await ShowFirstRunAsync();

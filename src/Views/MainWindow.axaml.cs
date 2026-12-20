@@ -937,6 +937,8 @@ public partial class MainWindow : Window
             AutomationProperties.SetName(_undoPill, "Undo " + undoLabel);
             AutomationProperties.SetHelpText(_undoPill, "Undo the last reversible action. Shortcut Ctrl+Z.");
         }
+
+        ApplyWindowChrome();
     }
 
     private void KickShellDriftScan()
