@@ -20,7 +20,9 @@ namespace ViModManager.Views;
 public partial class MainWindow
 {
     private const string SortByOrder = "Load order";
+    private const int ModPageSize = 120;
     private string _sortOrder = SortByOrder;
+    private int _modShown = ModPageSize;
     private HashSet<string> _buildMismatchNames = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly string[] DetailTabNames =
@@ -79,6 +81,7 @@ public partial class MainWindow
         _search = Ui.Search("Filter by name, author or type…", value =>
         {
             Settings.LibrarySearch = value;
+            _modShown = ModPageSize;
             RefreshLibrary();
         });
         _search.Margin = new Thickness(0, 12, 0, 0);
@@ -95,6 +98,7 @@ public partial class MainWindow
             _kindFilter = value;
             Settings.LibraryKindFilter = value;
             _services.Settings.Save();
+            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Filter by kind");
         _statusFilter = Ui.Drop(new[] { "All", "Enabled", "Disabled", "Deployed", "Not deployed" },
@@ -103,6 +107,7 @@ public partial class MainWindow
             _statusFilterValue = value;
             Settings.LibraryStatusFilter = value;
             _services.Settings.Save();
+            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Filter by status");
         var sort = Ui.Drop(new[] { SortByOrder, "Name", "Size" }, _sortOrder, value =>
@@ -110,6 +115,7 @@ public partial class MainWindow
             _sortOrder = value;
             Settings.LibrarySort = value;
             _services.Settings.Save();
+            _modShown = ModPageSize;
             RefreshLibrary();
         }, "Sort the mod list");
         _typeFilter.Margin = new Thickness(0, 0, 4, 0);
@@ -236,10 +242,11 @@ public partial class MainWindow
             _selectedModId = filtered.FirstOrDefault()?.Id;
         }
 
+        var visible = filtered.Take(_modShown).ToList();
         Ui.Clear(_modCards);
         _modRowButtons.Clear();
-        _visibleModIds = filtered.Select(mod => mod.Id).ToList();
-        foreach (var mod in filtered)
+        _visibleModIds = visible.Select(mod => mod.Id).ToList();
+        foreach (var mod in visible)
         {
             _modCards.Children.Add(BuildModCard(mod, mod.Id == _selectedModId));
         }
@@ -249,9 +256,22 @@ public partial class MainWindow
             var emptyCard = Ui.VStack(8);
             emptyCard.Children.Add(Ui.Muted(
                 all.Count == 0
-                    ? "Library is empty. Import a package or a single file."
-                    : "No packages match the filters.", true));
+                    ? "Library is empty. Import a mod or a single file."
+                    : "No mods match the filters.", true));
             _modCards.Children.Add(Ui.Inset(emptyCard, new Thickness(14)));
+        }
+        else if (filtered.Count > visible.Count)
+        {
+            _modCards.Children.Add(Ui.Btn(
+                $"Show {Math.Min(ModPageSize, filtered.Count - visible.Count)} more · "
+                + $"{visible.Count} of {filtered.Count}",
+                () =>
+                {
+                    _modShown += ModPageSize;
+                    RefreshLibrary();
+                },
+                "ghost chip",
+                "Large libraries are listed a page at a time to stay responsive"));
         }
 
         _libraryCount.Text = query.Length == 0 && _kindFilter == "All" && _statusFilterValue == "All"
