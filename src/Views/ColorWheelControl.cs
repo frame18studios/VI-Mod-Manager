@@ -75,6 +75,13 @@ internal sealed class ColorWheelControl : Control
             Bounds.Height / 2 + Math.Sin(angle) * radius * _saturation);
         context.DrawEllipse(Brushes.Transparent, new Pen(Brushes.White, 3), marker, 7, 7);
         context.DrawEllipse(new SolidColorBrush(GetColor(_brightness)), new Pen(Brushes.Black, 1), marker, 4, 4);
+
+        if (IsFocused)
+        {
+            double ring = Math.Min(Bounds.Width, Bounds.Height) / 2 - 2;
+            context.DrawEllipse(null, new Pen(Ui.Brush("AccentBrush"), 2),
+                new Point(Bounds.Width / 2, Bounds.Height / 2), ring, ring);
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -99,6 +106,40 @@ internal sealed class ColorWheelControl : Control
         ColorChanged?.Invoke(GetColor(_brightness));
         InvalidateVisual();
         e.Handled = true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        double step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? 10 : 2;
+        bool changed = true;
+        switch (e.Key)
+        {
+            case Key.Left:
+                _hue = (_hue - step + 360) % 360;
+                break;
+            case Key.Right:
+                _hue = (_hue + step) % 360;
+                break;
+            case Key.Up:
+                _saturation = Math.Clamp(_saturation + step / 100, 0, 1);
+                break;
+            case Key.Down:
+                _saturation = Math.Clamp(_saturation - step / 100, 0, 1);
+                break;
+            default:
+                changed = false;
+                break;
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ColorChanged?.Invoke(GetColor(_brightness));
+        InvalidateVisual();
     }
 
     private static WriteableBitmap CreateWheelBitmap()

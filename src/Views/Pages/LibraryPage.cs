@@ -685,8 +685,8 @@ public partial class MainWindow
 
         _detailValues = values;
         bool sameMod = string.Equals(_detailModId, mod.Id, StringComparison.Ordinal);
+        bool keepDirty = sameMod && _configDirty;
         _detailModId = mod.Id;
-        _detailCache.Clear();
         if (!sameMod)
         {
             _detailTab = 0;
@@ -695,8 +695,20 @@ public partial class MainWindow
             _customRows.Clear();
         }
 
-        _configDirty = false;
-        _configDirtyBadge = null;
+        if (keepDirty)
+        {
+            // Keep the edited Configure tab cached; only the visible tab is rebuilt with fresh data.
+            if (_detailTab != 1)
+            {
+                _detailCache.Remove(_detailTab);
+            }
+        }
+        else
+        {
+            _detailCache.Clear();
+            _configDirty = false;
+            _configDirtyBadge = null;
+        }
 
         _detailPanel.Children.Add(BuildDetailHeader(mod, values.Count));
         _detailPanel.Children.Add(BuildDetailTabHost(mod));

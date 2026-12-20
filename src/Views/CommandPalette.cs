@@ -392,6 +392,16 @@ public partial class MainWindow
             };
             dialog.Content = shell;
 
+            // Escape closes from any focus (query or a row).
+            dialog.KeyDown += (_, args) =>
+            {
+                if (args.Key == Key.Escape)
+                {
+                    args.Handled = true;
+                    dialog.Close();
+                }
+            };
+
             dialog.Opened += (_, _) =>
             {
                 Rebuild();

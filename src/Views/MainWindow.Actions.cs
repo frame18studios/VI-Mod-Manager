@@ -952,6 +952,7 @@ public partial class MainWindow
         }
 
         _viewModel.ResetValues(mod);
+        _configDirty = false;
         RefreshAll();
     }
 
