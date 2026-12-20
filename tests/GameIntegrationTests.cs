@@ -509,6 +509,48 @@ public sealed class GameIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void ScanPluginsIncludesModsSubfolderAndManifest()
+    {
+        string folder = MakeDarnerFolder();
+        string mods = Path.Combine(folder, "mods");
+        Directory.CreateDirectory(mods);
+        File.WriteAllText(Path.Combine(mods, "Thing.asi"), "x");
+        File.WriteAllText(Path.Combine(mods, "Thing.manifest.ini"),
+            "; comment\nname = Thing\nmin_hook = 0.27\n");
+        File.WriteAllText(Path.Combine(folder, "root.asi"), "y");
+
+        var plugins = new GameIntegration(LoaderImage(0x6B)).ScanPlugins(folder);
+
+        Assert.Contains(plugins, p => p.FileName == "root.asi" && p.Folder == "");
+        Assert.Single(plugins, p => p.FileName == "Thing.asi");
+        AsiPluginInfo thing = plugins.First(p => p.FileName == "Thing.asi");
+        Assert.Equal("mods", thing.Folder);
+        Assert.Equal("mods/Thing.asi", thing.RelativePath);
+        Assert.Contains("name: Thing", thing.ManifestSummary);
+        Assert.Contains("min_hook: 0.27", thing.ManifestSummary);
+    }
+
+    [Fact]
+    public void SetPluginEnabledWorksInTheModsFolderAndStaysInsideIt()
+    {
+        string folder = MakeDarnerFolder();
+        string mods = Path.Combine(folder, "mods");
+        Directory.CreateDirectory(mods);
+        File.WriteAllText(Path.Combine(mods, "Thing.asi"), "x");
+
+        var game = new GameIntegration(LoaderImage(0x6B));
+        game.SetPluginEnabled(folder, "mods/Thing.asi", false);
+
+        Assert.False(File.Exists(Path.Combine(mods, "Thing.asi")));
+        Assert.True(File.Exists(Path.Combine(mods, "Thing.asi.disabled")));
+
+        Assert.Throws<PackageException>(() =>
+            game.SetPluginEnabled(folder, Path.Combine("..", "outside.asi"), false));
+        Assert.Throws<PackageException>(() =>
+            game.SetPluginEnabled(folder, "data/Thing.asi", false));
+    }
+
+    [Fact]
     public void LogSummaryCountsLoadedAndFailed()
     {
         string folder = MakeDarnerFolder();

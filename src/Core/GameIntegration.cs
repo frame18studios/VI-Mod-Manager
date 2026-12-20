@@ -59,7 +59,13 @@ public sealed record AsiPluginInfo(
     string Sha256 = "",
     DateTime LastWrite = default,
     string Description = "",
-    string FileVersion = "");
+    string FileVersion = "",
+    string Folder = "",
+    string ManifestSummary = "")
+{
+    /// <summary>Path relative to the game folder, using forward slashes.</summary>
+    public string RelativePath => Folder.Length == 0 ? FileName : Folder + "/" + FileName;
+}
 
 /// <summary>Counts parsed from the loader's local log; no file contents are uploaded.</summary>
 public sealed record AsiLogSummary(
@@ -705,58 +711,133 @@ public sealed class GameIntegration
         }
 
         var plugins = new List<AsiPluginInfo>();
+        foreach (string pluginFolder in PluginFolders(detection.Folder))
+        {
+            string relativeFolder = Path.GetRelativePath(detection.Folder, pluginFolder);
+            relativeFolder = relativeFolder == "." ? "" : relativeFolder.Replace('\\', '/');
+            try
+            {
+                foreach (string path in Directory.EnumerateFiles(pluginFolder))
+                {
+                    string name = Path.GetFileName(path);
+                    bool disabled = name.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase);
+                    bool enabled = name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase);
+                    if (!disabled && !enabled)
+                    {
+                        continue;
+                    }
+
+                    long bytes = 0;
+                    string sha = "";
+                    DateTime lastWrite = default;
+                    string description = "";
+                    string fileVersion = "";
+                    try
+                    {
+                        var file = new FileInfo(path);
+                        bytes = file.Length;
+                        lastWrite = file.LastWriteTime;
+                        sha = Hashing.Sha256File(path);
+                        FileVersionInfo version = FileVersionInfo.GetVersionInfo(path);
+                        description = version.FileDescription?.Trim() ?? "";
+                        fileVersion = version.FileVersion?.Trim() ?? "";
+                    }
+                    catch (Exception exception) when (
+                        exception is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        // Size and hash are informational; an unreadable file is still listed by name.
+                    }
+
+                    plugins.Add(new AsiPluginInfo(name, !disabled, bytes, sha, lastWrite,
+                        description, fileVersion, relativeFolder, ReadManifestSummary(path)));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A folder that cannot be enumerated contributes nothing.
+            }
+        }
+
+        return plugins
+            .OrderBy(plugin => plugin.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Where plugins can live: the game root plus the usual mods/plugins subfolders.</summary>
+    public static IReadOnlyList<string> PluginFolders(string root)
+    {
+        var folders = new List<string> { root };
+        foreach (string name in new[] { "mods", "plugins" })
+        {
+            string candidate = Path.Combine(root, name);
+            if (Directory.Exists(candidate))
+            {
+                folders.Add(candidate);
+            }
+        }
+
+        return folders;
+    }
+
+    /// <summary>Reads a bounded key/value summary from a sibling `*.manifest.ini`, if present.</summary>
+    private static string ReadManifestSummary(string pluginPath)
+    {
         try
         {
-            foreach (string path in Directory.EnumerateFiles(detection.Folder))
+            string withoutDisabled = pluginPath.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase)
+                ? pluginPath[..^".disabled".Length]
+                : pluginPath;
+            string stem = Path.Combine(
+                Path.GetDirectoryName(pluginPath)!,
+                Path.GetFileNameWithoutExtension(withoutDisabled));
+            string manifest = stem + ".manifest.ini";
+            if (!File.Exists(manifest))
             {
-                string name = Path.GetFileName(path);
-                bool disabled = name.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase);
-                bool enabled = name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase);
-                if (!disabled && !enabled)
+                return "";
+            }
+
+            var parts = new List<string>();
+            foreach (string line in File.ReadLines(manifest).Take(80))
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith(';') || trimmed.StartsWith('#'))
                 {
                     continue;
                 }
 
-                long bytes = 0;
-                string sha = "";
-                DateTime lastWrite = default;
-                string description = "";
-                string fileVersion = "";
-                try
+                int equals = trimmed.IndexOf('=');
+                if (equals <= 0)
                 {
-                    var file = new FileInfo(path);
-                    bytes = file.Length;
-                    lastWrite = file.LastWriteTime;
-                    sha = Hashing.Sha256File(path);
-                    FileVersionInfo version = FileVersionInfo.GetVersionInfo(path);
-                    description = version.FileDescription?.Trim() ?? "";
-                    fileVersion = version.FileVersion?.Trim() ?? "";
-                }
-                catch (Exception exception) when (
-                    exception is IOException or UnauthorizedAccessException or ArgumentException)
-                {
-                    // Size and hash are informational; an unreadable file is still listed by name.
+                    continue;
                 }
 
-                plugins.Add(new AsiPluginInfo(name, !disabled, bytes, sha, lastWrite,
-                    description, fileVersion));
+                string key = trimmed[..equals].Trim();
+                string value = trimmed[(equals + 1)..].Trim();
+                if (key.Length == 0 || value.Length == 0)
+                {
+                    continue;
+                }
+
+                parts.Add($"{key}: {value}");
+                if (parts.Count >= 6)
+                {
+                    break;
+                }
             }
+
+            return string.Join(" · ", parts);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A folder that cannot be enumerated has no plugin list.
+            return "";
         }
-
-        return plugins
-            .OrderBy(plugin => plugin.FileName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
     }
 
     /// <summary>
     /// Renames one plugin between <c>.asi</c> and <c>.asi.disabled</c>. File names only: no loader
     /// change, no code execution, and nothing is deleted. Refused while the game is running.
     /// </summary>
-    public void SetPluginEnabled(string? folder, string fileName, bool enabled)
+    public void SetPluginEnabled(string? folder, string relativePath, bool enabled)
     {
         GameDetection detection = Detect(folder);
         if (!detection.IsGameFolder)
@@ -764,18 +845,30 @@ public sealed class GameIntegration
             throw new PackageException(detection.Message);
         }
 
-        string name = Path.GetFileName(fileName ?? "");
-        if (name.Length == 0 || !string.Equals(name, fileName, StringComparison.Ordinal)
-            || name.Contains("..", StringComparison.Ordinal))
-        {
-            throw new PackageException("A plugin name must be a bare file name.");
-        }
-
         if (IsGameRunning(detection.Folder))
         {
             throw new PackageException("Close the game first: its plugins are locked while it runs.");
         }
 
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(detection.Folder));
+        string relative = (relativePath ?? "").Trim().Replace('/', Path.DirectorySeparatorChar);
+        if (relative.Length == 0)
+        {
+            throw new PackageException("A plugin path is required.");
+        }
+
+        string source = Path.GetFullPath(Path.Combine(root, relative));
+        string? parent = Path.GetDirectoryName(source);
+        bool allowedFolder = parent is not null && PluginFolders(root).Any(pluginFolder =>
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(pluginFolder)),
+                Path.TrimEndingDirectorySeparator(parent), StringComparison.OrdinalIgnoreCase));
+        if (!allowedFolder)
+        {
+            throw new PackageException(
+                "Plugins can only be changed in the game root, mods or plugins folder.");
+        }
+
+        string name = Path.GetFileName(source);
         string baseName = name.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase)
             ? name[..^".disabled".Length]
             : name;
@@ -784,14 +877,7 @@ public sealed class GameIntegration
             throw new PackageException("Only an .asi plugin can be enabled or disabled.");
         }
 
-        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(detection.Folder));
-        string source = Path.Combine(root, name);
-        string destination = Path.Combine(root, enabled ? baseName : baseName + ".disabled");
-        if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(source)), root, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new PackageException("The plugin must be directly inside the game folder.");
-        }
-
+        string destination = Path.Combine(parent!, enabled ? baseName : baseName + ".disabled");
         if (!File.Exists(source))
         {
             throw new FileNotFoundException("That plugin no longer exists: " + name);

@@ -527,7 +527,10 @@ public partial class MainWindow
             config.SafeMode ? "Safe mode: nothing loads." : config.ProbeMode ? "Probe only: nothing loads." : "Loading .asi files.",
             warningWhenOff: true);
         AddReadinessRow("Plugins", snapshot.Preflight.Plugins.Count > 0,
-            $"{snapshot.Preflight.Plugins.Count(item => item.Enabled)} of {snapshot.Preflight.Plugins.Count} enabled.",
+            $"{snapshot.Preflight.Plugins.Count(item => item.Enabled)} of {snapshot.Preflight.Plugins.Count} enabled"
+            + (snapshot.Preflight.Plugins.Any(item => item.Folder.Length > 0)
+                ? $" · {snapshot.Preflight.Plugins.Count(item => item.Folder.Length > 0)} in mods/plugins folders"
+                : ""),
             warningWhenOff: false);
         AddReadinessRow("Last loader run", snapshot.Preflight.Log.Failed == 0,
             snapshot.Preflight.Log.Failed == 0
@@ -757,7 +760,8 @@ public partial class MainWindow
         {
             var info = Ui.VStack(2);
             var title = Ui.HStack(6);
-            title.Children.Add(Ui.Text(plugin.FileName, null, true, 12.5, FontWeight.SemiBold));
+            title.Children.Add(Ui.Text(plugin.RelativePath, null, true, 12.5, FontWeight.SemiBold));
+            title.Children.Add(Ui.Badge("Native", "accent"));
             title.Children.Add(Ui.Badge(plugin.Enabled ? "Enabled" : "Disabled",
                 plugin.Enabled ? "good" : "warn"));
             if (failed.Contains(plugin.FileName))
@@ -789,6 +793,11 @@ public partial class MainWindow
             if (plugin.Description.Length > 0)
             {
                 info.Children.Add(Ui.Muted(plugin.Description, true, 10.5));
+            }
+
+            if (plugin.ManifestSummary.Length > 0)
+            {
+                info.Children.Add(Ui.Muted("Manifest · " + plugin.ManifestSummary, true, 10));
             }
 
             AsiPluginInfo captured = plugin;
@@ -854,7 +863,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.FileName, false));
+                    await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.RelativePath, false));
                     done++;
                 }
                 catch (Exception exception) when (
@@ -988,7 +997,7 @@ public partial class MainWindow
         string path = GameFolder();
         try
         {
-            await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.FileName, enabled));
+            await Task.Run(() => _viewModel.SetGamePluginEnabled(path, plugin.RelativePath, enabled));
             RefreshGameIntegration();
             Notify($"{(enabled ? "Enabled" : "Disabled")} {plugin.FileName}.", "good");
         }
