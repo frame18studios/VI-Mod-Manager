@@ -24,7 +24,7 @@ public sealed class AppSettings
     public string Panel { get; set; } = "#261725";
     public string Text { get; set; } = "#fff5fa";
     public string Muted { get; set; } = "#c9a9bd";
-    public int FontSize { get; set; } = 13;
+    public int FontSize { get; set; } = 17;
     public string ThemePreset { get; set; } = "Pink";
     public string CornerStyle { get; set; } = "Rounded";
     public string Density { get; set; } = "Comfortable";
@@ -221,7 +221,7 @@ public sealed class AppSettings
     public void ResetAll()
     {
         ResetColors();
-        FontSize = 13;
+        FontSize = 17;
         TargetPath = "";
         SavedTargets = new List<string>();
         RememberLastPage = true;

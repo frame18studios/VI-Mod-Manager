@@ -333,8 +333,8 @@ public partial class MainWindow
 
         _fontSizeSlider = new Slider
         {
-            Minimum = 10,
-            Maximum = 16,
+            Minimum = ThemeManager.MinFontSize,
+            Maximum = ThemeManager.MaxFontSize,
             TickFrequency = 1,
             IsSnapToTickEnabled = true,
             Value = _services.Settings.Current.FontSize,
@@ -1216,7 +1216,7 @@ public partial class MainWindow
         if (_fontSizeSlider is not null)
         {
             _suppressFontEvent = true;
-            _fontSizeSlider.Value = Math.Clamp(settings.FontSize, 10, 16);
+            _fontSizeSlider.Value = Math.Clamp(settings.FontSize, ThemeManager.MinFontSize, ThemeManager.MaxFontSize);
             _suppressFontEvent = false;
         }
 
@@ -1372,7 +1372,7 @@ public partial class MainWindow
         }
 
         _services.Settings.Current.ResetColors();
-        _services.Settings.Current.FontSize = 13;
+        _services.Settings.Current.FontSize = 17;
         _services.Settings.Save();
         ThemeManager.Apply(_services.Settings.Current);
         ApplyDensity();

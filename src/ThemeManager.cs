@@ -42,7 +42,7 @@ public static class ThemeManager
 
     public const double ScaleReference = 13d;
     public const double MinFontSize = 10d;
-    public const double MaxFontSize = 16d;
+    public const double MaxFontSize = 20d;
 
     /// <summary>
     /// Explicit size curve: a source style basis (8-36) maps to a larger, hand-tuned basis. A table
