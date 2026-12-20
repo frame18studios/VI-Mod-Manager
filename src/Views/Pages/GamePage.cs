@@ -506,8 +506,7 @@ public partial class MainWindow
         AsiConfig config = snapshot.Preflight.Config;
         string target = Settings.TargetPath.Trim();
         bool aligned = gamePath.Length > 0 && target.Length > 0
-            && string.Equals(Path.TrimEndingDirectorySeparator(gamePath),
-                Path.TrimEndingDirectorySeparator(target), StringComparison.OrdinalIgnoreCase);
+            && (IsSameFolder(gamePath, target) || IsInside(gamePath, target));
         bool loaderOk = status.LoaderPresent && status.LoaderMatches;
         string save = Settings.SaveFolder.Trim();
         bool saveOk = save.Length > 0 && Directory.Exists(save);
@@ -516,7 +515,7 @@ public partial class MainWindow
         AddReadinessRow("Game folder", status.GameDetected,
             status.GameDetected ? status.Folder : "Not detected - set it above.",
             warningWhenOff: true);
-        AddReadinessRow("Deploy target matches game folder", aligned,
+        AddReadinessRow("Deploy target reaches the game", aligned,
             aligned ? target : "Deployed files may not reach the game.",
             warningWhenOff: true);
         AddReadinessRow("Loader installed", loaderOk,
@@ -569,10 +568,19 @@ public partial class MainWindow
 
         string target = Settings.TargetPath.Trim();
         if (gamePath.Length == 0 || target.Length == 0
-            || string.Equals(Path.TrimEndingDirectorySeparator(gamePath),
-                Path.TrimEndingDirectorySeparator(target), StringComparison.OrdinalIgnoreCase))
+            || IsSameFolder(gamePath, target))
         {
             _gameFolderMismatch.Content = null;
+            return;
+        }
+
+        if (IsInside(gamePath, target))
+        {
+            _gameFolderMismatch.Content = Ui.Banner(
+                "info",
+                "Deploy target is inside the game folder",
+                $"Deployed files go to {target}, a subfolder of the game folder. That is the normal "
+                + "layout when the game loads mods from a mods folder.");
             return;
         }
 
@@ -603,6 +611,18 @@ public partial class MainWindow
             "Deployed mod files go to the target folder. The game only sees them when that folder is "
             + "where the game loads mods from, or after you copy them across.",
             alignActions);
+    }
+
+    private static bool IsSameFolder(string first, string second) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(first),
+            Path.TrimEndingDirectorySeparator(second), StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsInside(string root, string candidate)
+    {
+        string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        string normalizedCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+        return normalizedCandidate.StartsWith(
+            normalizedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private void RenderGameCrashAssist(
