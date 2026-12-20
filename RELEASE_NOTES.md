@@ -1,4 +1,4 @@
-# VI Mod Manager - v1.0
+# VI Mod Manager — v1.0
 
 v1.0 is the stable release. It includes the v0.5 feature set plus the data-safety contract, game integration, release tooling and CLI described below.
 
