@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Avalonia;
 using ViModManager.Core;
 
@@ -13,6 +14,20 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        CrashReporter.Configure(Path.Combine(AppServices.ResolveRoot(), "data", "logs"));
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+        {
+            if (eventArgs.ExceptionObject is Exception exception)
+            {
+                CrashReporter.Report("app domain", exception);
+            }
+        };
+        TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+        {
+            CrashReporter.Report("background task", eventArgs.Exception);
+            eventArgs.SetObserved();
+        };
+
         // Headless commands (doctor, list, verify, diagnostics) never open a window.
         if (Cli.TryRun(args))
         {

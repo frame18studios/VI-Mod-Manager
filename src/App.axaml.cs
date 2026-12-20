@@ -18,6 +18,23 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, eventArgs) =>
+        {
+            CrashReporter.Report("UI thread", eventArgs.Exception);
+            eventArgs.Handled = true;
+            try
+            {
+                if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow window })
+                {
+                    window.NotifyError("Unexpected error", eventArgs.Exception);
+                }
+            }
+            catch (Exception)
+            {
+                // The error surface itself must not re-enter the crash.
+            }
+        };
+
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var startup = System.Diagnostics.Stopwatch.StartNew();

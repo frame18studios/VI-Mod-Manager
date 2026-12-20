@@ -719,7 +719,9 @@ public partial class MainWindow
         }
 
         _viewModel.Toggle(mod, enabled);
-        RefreshAll();
+        // Rebuilding the virtualized list from inside the switch's own event can recycle the
+        // control that is still raising it; do it after the event completes.
+        Dispatcher.UIThread.Post(RefreshAll, DispatcherPriority.Background);
     }
 
     private void MarkConfigDirty()
