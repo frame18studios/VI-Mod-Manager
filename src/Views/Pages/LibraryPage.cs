@@ -271,6 +271,91 @@ public partial class MainWindow
         }
     }
 
+    private async Task UpdatePossiblyUpdatedAsync()
+    {
+        var mods = _viewModel.Mods
+            .Where(mod => _possibleUpdates.Contains(mod.Name))
+            .ToList();
+        if (mods.Count == 0)
+        {
+            return;
+        }
+
+        string? targetDir = null;
+        if (mods.Any(mod => mod.Installed))
+        {
+            targetDir = await TargetDirOrWarnAsync();
+            if (targetDir is null)
+            {
+                return;
+            }
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Update mods",
+            $"Download and replace {mods.Count} mod(s)?\n\n"
+            + "Each download is checked against its saved SHA-256 when present, and the old package is kept "
+            + "for one-step undo. Nothing runs in the background; interrupted downloads resume from their .part file.",
+            "Update");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var updated = new List<string>();
+        var errors = new List<string>();
+        BeginBusy($"Updating {mods.Count} mod(s)…");
+        _busyBar.IsIndeterminate = false;
+        _busyBar.Value = 0;
+        try
+        {
+            for (int index = 0; index < mods.Count; index++)
+            {
+                ModRecord mod = mods[index];
+                int current = index;
+                _busyText.Text = $"Updating {index + 1}/{mods.Count}: {mod.Name}…";
+                var progress = new Progress<FetchProgress>(value =>
+                {
+                    if (value.Total is > 0)
+                    {
+                        double item = (double)value.Bytes / value.Total.Value;
+                        _busyBar.Value = Math.Clamp((current + item) / mods.Count * 100, 0, 100);
+                    }
+                });
+                try
+                {
+                    ModUpdateResult result = await _viewModel.UpdateModAsync(mod, targetDir, progress);
+                    if (result.Updated is not null)
+                    {
+                        updated.Add(mod.Name);
+                    }
+                    else
+                    {
+                        errors.Add($"{mod.Name}: {result.Message}");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    errors.Add($"{mod.Name}: {exception.Message}");
+                }
+            }
+
+            _busyBar.Value = 100;
+        }
+        finally
+        {
+            EndBusy();
+        }
+
+        _possibleUpdates.Clear();
+        RefreshAll();
+        Notify($"{updated.Count} mod(s) updated.", errors.Count == 0 ? "good" : "warn");
+        if (errors.Count > 0)
+        {
+            await Dialogs.Info(this, "Updates finished with problems",
+                string.Join("\n", errors.Take(8)));
+        }
+    }
+
     private void UpdateBulkBar()
     {
         if (_bulkBar is null)

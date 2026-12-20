@@ -61,6 +61,18 @@ public partial class MainWindow
                 + (possible > 0
                     ? "\n\nOpen a mod in the Library and use its Dependencies tab to update it."
                     : ""));
+
+            if (possible > 0)
+            {
+                bool update = await Dialogs.Confirm(this, "Updates available",
+                    $"{possible} mod(s) may have an update. Download and replace them now?\n\n"
+                    + "The check only saw changed headers; each download is verified before it replaces anything.",
+                    "Update now");
+                if (update)
+                {
+                    await UpdatePossiblyUpdatedAsync();
+                }
+            }
         }
         catch (Exception exception)
         {
