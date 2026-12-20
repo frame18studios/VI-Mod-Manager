@@ -111,7 +111,7 @@ public partial class MainWindow
         openBackups.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(openBackups, 1);
         backupsHeader.Children.Add(openBackups);
-        var rescanBackups = Ui.BusyBtn("Rescan", RefreshBackups, "ghost chip");
+        var rescanBackups = Ui.BusyBtn("Rescan", RescanBackups, "ghost chip");
         rescanBackups.Margin = new Thickness(6, 0, 0, 0);
         Grid.SetColumn(rescanBackups, 2);
         backupsHeader.Children.Add(rescanBackups);
@@ -137,7 +137,7 @@ public partial class MainWindow
         scriptBody.Children.Add(_scriptInfo);
         _scriptPanel = Ui.VStack(6);
         scriptBody.Children.Add(_scriptPanel);
-        scriptBody.Children.Add(Ui.Btn("Rescan scripts", RefreshTargetScripts, "ghost chip"));
+        scriptBody.Children.Add(Ui.Btn("Rescan scripts", RescanTargetScripts, "ghost chip"));
         scriptBody.Children.Add(Ui.Rule(8, 2));
         scriptBody.Children.Add(Ui.Text("Saved script sets", null, true, 12.5));
         _scriptSetCombo = new ComboBox
@@ -179,7 +179,7 @@ public partial class MainWindow
         _opaquePanel = Ui.VStack(6);
         opaqueBody.Children.Add(_opaquePanel);
         var opaqueRow = new WrapPanel();
-        opaqueRow.Children.Add(Spaced(Ui.Btn("Rescan containers", RefreshTargetContainers, "ghost chip")));
+        opaqueRow.Children.Add(Spaced(Ui.Btn("Rescan containers", RescanOpaqueContainers, "ghost chip")));
         opaqueRow.Children.Add(Spaced(Ui.BusyBtn("Export list…", ExportOpaqueInventoryAsync, "soft chip")));
         opaqueRow.Children.Add(Spaced(Ui.Btn("Adapters folder",
             () => OpenFolderInExplorer(_viewModel.OpaqueAdaptersDirectory), "ghost chip",
@@ -331,6 +331,12 @@ public partial class MainWindow
     private void RefreshTargetScripts()
     {
         RefreshScripts();
+        SafeRefresh("script sets", RefreshScriptSets);
+    }
+
+    private void RescanTargetScripts()
+    {
+        RescanScripts();
         SafeRefresh("script sets", RefreshScriptSets);
     }
 
@@ -521,19 +527,31 @@ public partial class MainWindow
     }
 
     private int _scriptScan;
+    private string? _scriptCachePath;
+    private ScriptScanResult? _scriptCache;
 
     private void RefreshScripts() =>
-        Ui.RunGuarded(this, "Script files", RefreshScriptsAsync);
+        Ui.RunGuarded(this, "Script files", () => RefreshScriptsAsync(force: false));
 
-    private async Task RefreshScriptsAsync()
+    private void RescanScripts() =>
+        Ui.RunGuarded(this, "Script files", () => RefreshScriptsAsync(force: true));
+
+    private async Task RefreshScriptsAsync(bool force)
     {
         if (_scriptPanel is null || _scriptInfo is null)
         {
             return;
         }
 
-        int scan = ++_scriptScan;
         string path = _services.Settings.Current.TargetPath.Trim();
+        if (!force && _scriptCache is { } cached
+            && string.Equals(_scriptCachePath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            RenderScripts(path, cached);
+            return;
+        }
+
+        int scan = ++_scriptScan;
         _scriptInfo.Text = "Scanning script files…";
         ScriptScanResult result;
         try
@@ -551,6 +569,18 @@ public partial class MainWindow
         }
 
         if (scan != _scriptScan || _scriptPanel is null || _scriptInfo is null)
+        {
+            return;
+        }
+
+        _scriptCachePath = path;
+        _scriptCache = result;
+        RenderScripts(path, result);
+    }
+
+    private void RenderScripts(string path, ScriptScanResult result)
+    {
+        if (_scriptPanel is null || _scriptInfo is null)
         {
             return;
         }
@@ -573,7 +603,7 @@ public partial class MainWindow
                 () =>
                 {
                     _viewModel.SetScriptEnabled(path, relative, enable);
-                    RefreshScripts();
+                    RescanScripts();
                 },
                 enable ? "ghost chip" : "soft chip",
                 enable ? "Rename .asi.disabled back to .asi" : "Rename .asi to .asi.disabled");
@@ -668,7 +698,7 @@ public partial class MainWindow
         try
         {
             ScriptSetResult result = _viewModel.ApplyScriptSet(set, path);
-            RefreshScripts();
+            RescanScripts();
             string details = result.Errors.Count == 0
                 ? ""
                 : "\n\n" + string.Join("\n", result.Errors.Take(8));
@@ -701,19 +731,31 @@ public partial class MainWindow
     }
 
     private int _opaqueScan;
+    private string? _opaqueCachePath;
+    private OpaqueContainerScan? _opaqueCache;
 
     private void RefreshOpaqueContainers() =>
-        Ui.RunGuarded(this, "Opaque containers", RefreshOpaqueContainersAsync);
+        Ui.RunGuarded(this, "Opaque containers", () => RefreshOpaqueContainersAsync(force: false));
 
-    private async Task RefreshOpaqueContainersAsync()
+    private void RescanOpaqueContainers() =>
+        Ui.RunGuarded(this, "Opaque containers", () => RefreshOpaqueContainersAsync(force: true));
+
+    private async Task RefreshOpaqueContainersAsync(bool force)
     {
         if (_opaquePanel is null || _opaqueInfo is null)
         {
             return;
         }
 
-        int scan = ++_opaqueScan;
         string path = _services.Settings.Current.TargetPath.Trim();
+        if (!force && _opaqueCache is { } cached
+            && string.Equals(_opaqueCachePath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            RenderOpaqueContainers(cached);
+            return;
+        }
+
+        int scan = ++_opaqueScan;
         _opaqueInfo.Text = "Scanning opaque containers…";
         OpaqueContainerScan result;
         try
@@ -731,6 +773,18 @@ public partial class MainWindow
         }
 
         if (scan != _opaqueScan || _opaquePanel is null || _opaqueInfo is null)
+        {
+            return;
+        }
+
+        _opaqueCachePath = path;
+        _opaqueCache = result;
+        RenderOpaqueContainers(result);
+    }
+
+    private void RenderOpaqueContainers(OpaqueContainerScan result)
+    {
+        if (_opaquePanel is null || _opaqueInfo is null)
         {
             return;
         }
@@ -821,23 +875,40 @@ public partial class MainWindow
         }
     }
 
+    private string? _backupCacheRoot;
+    private string? _backupCacheText;
+
+    private Task RefreshBackups() => RefreshBackupsAsync(force: false);
+
+    private Task RescanBackups() => RefreshBackupsAsync(force: true);
+
     /// <summary>
-    /// Real backup inventory: what would be restored if packages were unloaded right now. The
-    /// recursive walk runs off the UI thread and is bounded, so a large backup store cannot freeze
-    /// or crash the window.
+    /// Real backup inventory: what would be restored if mods were unloaded right now. The
+    /// recursive walk runs off the UI thread, is bounded, and is cached until Rescan or a
+    /// workspace change, so revisiting the tab does not re-walk a large backup store.
     /// </summary>
-    private async Task RefreshBackups()
+    private async Task RefreshBackupsAsync(bool force)
     {
         if (_backupsInfo is null)
         {
             return;
         }
 
-        int scan = ++_backupScan;
         string root = _services.BackupsDir;
+        if (!force
+            && string.Equals(_backupCacheRoot, root, StringComparison.OrdinalIgnoreCase)
+            && _backupCacheText is not null)
+        {
+            _backupsInfo.Text = _backupCacheText;
+            return;
+        }
+
+        int scan = ++_backupScan;
         if (!Directory.Exists(root))
         {
             _backupsInfo.Text = "No backups yet.";
+            _backupCacheRoot = root;
+            _backupCacheText = _backupsInfo.Text;
             return;
         }
 
@@ -858,29 +929,37 @@ public partial class MainWindow
             return;
         }
 
-        try
+        if (scan != _backupScan || _backupsInfo is null)
         {
-            if (scan != _backupScan || _backupsInfo is null)
-            {
-                return;
-            }
-
-            if (stats.Files == 0)
-            {
-                _backupsInfo.Text = "No backups yet. Originals are copied here before any file is replaced.";
-                return;
-            }
-
-            string size = stats.Truncated ? "200,000+ files" : $"{stats.Files:N0} file(s)";
-            _backupsInfo.Text =
-                $"{stats.Installs} install(s) · {size} · {FormatBytes(stats.Bytes)}"
-                + FreeSpaceText(root)
-                + (stats.Newest == DateTime.MinValue ? "" : $"\nNewest {stats.Newest.ToLocalTime():yyyy-MM-dd HH:mm}");
+            return;
         }
-        catch (Exception exception)
-        {
-            AppLog.Error("Backup summary could not be displayed.", exception);
-        }
+
+        string summary = stats.Files == 0
+            ? "No backups yet. Originals are copied here before any file is replaced."
+            : $"{stats.Installs} install(s) · "
+              + (stats.Truncated ? "200,000+ files" : $"{stats.Files:N0} file(s)")
+              + $" · {FormatBytes(stats.Bytes)}"
+              + FreeSpaceText(root)
+              + (stats.Newest == DateTime.MinValue
+                  ? ""
+                  : $"\nNewest {stats.Newest.ToLocalTime():yyyy-MM-dd HH:mm}");
+        _backupsInfo.Text = summary;
+        _backupCacheRoot = root;
+        _backupCacheText = summary;
+    }
+
+    /// <summary>
+    /// Drops cached folder scans. Called after any library/deployment change so the next visit
+    /// rescans, while plain navigation reuses the cache.
+    /// </summary>
+    private void InvalidateTargetScanCaches()
+    {
+        _scriptCachePath = null;
+        _scriptCache = null;
+        _opaqueCachePath = null;
+        _opaqueCache = null;
+        _backupCacheRoot = null;
+        _backupCacheText = null;
     }
 
     private sealed record BackupStats(int Installs, long Files, long Bytes, DateTime Newest, bool Truncated);

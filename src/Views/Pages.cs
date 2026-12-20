@@ -32,7 +32,8 @@ public static class Tabs
     public const int GameIntegration = 0;
     public const int GameSaves = 1;
     public const int GameSessions = 2;
-    public const int GameCount = 3;
+    public const int GameLive = 3;
+    public const int GameCount = 4;
 
     public const int TargetFolder = 0;
     public const int TargetSnapshots = 1;

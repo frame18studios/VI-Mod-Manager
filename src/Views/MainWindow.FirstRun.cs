@@ -17,8 +17,12 @@ public partial class MainWindow
     /// </summary>
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            AppLog.Info("Startup: window opened; building the first page.");
+            Go(_pageIndex);
+            AppLog.Info($"Startup: first page ready in {watch.ElapsedMilliseconds} ms.");
             if (Settings.ShouldShowFirstRun())
             {
                 await ShowFirstRunAsync();
@@ -26,7 +30,7 @@ public partial class MainWindow
         }
         catch (Exception exception)
         {
-            NotifyError("First-run setup", exception);
+            NotifyError("Startup", exception);
         }
     }
 

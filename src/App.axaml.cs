@@ -21,6 +21,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            var startup = System.Diagnostics.Stopwatch.StartNew();
             string appRoot = AppServices.ResolveRoot();
 
             // Refuse a newer/corrupt data root before taking the lock or constructing any store,
@@ -69,7 +70,10 @@ public partial class App : Application
             }
 
             ThemeManager.Apply(services.Settings.Current);
+            AppLog.Info($"Startup: services ready in {startup.ElapsedMilliseconds} ms.");
+            AppLog.Info($"Startup: theme applied in {startup.ElapsedMilliseconds} ms.");
             desktop.MainWindow = new MainWindow(services);
+            AppLog.Info($"Startup: main window constructed in {startup.ElapsedMilliseconds} ms.");
         }
 
         base.OnFrameworkInitializationCompleted();

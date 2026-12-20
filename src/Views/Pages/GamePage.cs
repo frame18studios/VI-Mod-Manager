@@ -8,6 +8,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using ViModManager.Core;
 using ViModManager.Models;
 
@@ -47,6 +48,18 @@ public partial class MainWindow
     private TextBlock _sessionInfo = null!;
     private StackPanel _sessionPanel = null!;
 
+    private TextBlock _liveStatus = null!;
+    private ComboBox _liveLogCombo = null!;
+    private TextBox _liveLog = null!;
+    private StackPanel _livePlugins = null!;
+    private DispatcherTimer? _liveTimer;
+    private Dictionary<string, (long Bytes, DateTime LastWrite)> _liveBaseline = new(StringComparer.OrdinalIgnoreCase);
+    private int _liveScan;
+    private bool _liveRefreshing;
+    private bool _liveLogUpdating;
+
+    private sealed record LivePlugin(string RelativePath, bool Enabled, long Bytes, DateTime LastWrite);
+
     /// <summary>
     /// The game folder is separate from the deploy target. An empty game path falls back to the
     /// target folder so existing single-folder setups keep working.
@@ -62,7 +75,8 @@ public partial class MainWindow
         0,
         ("Integration", BuildGameIntegrationTab, RefreshGameIntegration),
         ("Saves", BuildGameSavesTab, RefreshSaves),
-        ("Sessions", BuildGameSessionsTab, RefreshSessions));
+        ("Sessions", BuildGameSessionsTab, RefreshSessions),
+        ("Live", BuildGameLiveTab, RefreshGameLive));
 
     // ------------------------------------------------------------- integration
     private Control BuildGameIntegrationTab()
@@ -1339,6 +1353,260 @@ public partial class MainWindow
         catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
         {
             await Dialogs.Info(this, "Could not save the plugin order", exception.Message);
+        }
+    }
+
+    // -------------------------------------------------------------------- live
+    private Control BuildGameLiveTab()
+    {
+        var root = Ui.VStack(14);
+
+        var (statusCard, statusBody) = SectionCard("Live view", "Read-only while the game runs");
+        _liveStatus = Ui.Muted("Checking…", true, 11.5);
+        statusBody.Children.Add(_liveStatus);
+        statusBody.Children.Add(Ui.Muted(
+            "The manager never writes into a running game. Hot-reload plugins watch these folders; "
+            + "this view only reads them so you can see what changed.",
+            true, 10.5));
+        var actions = new WrapPanel();
+        actions.Children.Add(Spaced(Ui.Btn("Refresh", RefreshGameLive, "ghost chip")));
+        actions.Children.Add(Spaced(Ui.Btn("Reset changed markers", () =>
+        {
+            _liveBaseline.Clear();
+            RefreshGameLive();
+        }, "ghost chip")));
+        statusBody.Children.Add(actions);
+        root.Children.Add(statusCard);
+
+        var (pluginsCard, pluginsBody) = SectionCard("Plugins on disk");
+        _livePlugins = Ui.VStack(4);
+        pluginsBody.Children.Add(_livePlugins);
+        root.Children.Add(pluginsCard);
+
+        var (logCard, logBody) = SectionCard("Live logs", "The newest log beside the plugins is shown first");
+        _liveLogCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(_liveLogCombo, "Log file to read");
+        _liveLogCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_liveLogUpdating)
+            {
+                RefreshGameLive();
+            }
+        };
+        logBody.Children.Add(_liveLogCombo);
+        _liveLog = Ui.Readout("No log file found beside the plugins.", 260);
+        _liveLog.Margin = new Thickness(0, 8, 0, 0);
+        logBody.Children.Add(_liveLog);
+        root.Children.Add(logCard);
+
+        return PageScroller(root);
+    }
+
+    private void RefreshGameLive() =>
+        Ui.RunGuarded(this, "Live view", () => RefreshGameLiveAsync());
+
+    /// <summary>
+    /// Reads plugin metadata and the newest log without hashing whole files, so it can refresh
+    /// while the game runs without competing for disk or the UI thread.
+    /// </summary>
+    private async Task RefreshGameLiveAsync()
+    {
+        if (_liveStatus is null || _liveRefreshing)
+        {
+            return;
+        }
+
+        int scan = ++_liveScan;
+        _liveRefreshing = true;
+        string path = GameFolder();
+        string? selectedLog = _liveLogCombo.SelectedItem as string;
+        bool running = false;
+        var logs = new List<string>();
+        var plugins = new List<LivePlugin>();
+        string logText = "";
+        try
+        {
+            (running, logs, plugins, logText) = await Task.Run(() =>
+            {
+                bool isRunning = path.Length > 0 && Directory.Exists(path)
+                    && _viewModel.GameRunning(path);
+                var foundLogs = new List<string>();
+                var foundPlugins = new List<LivePlugin>();
+                if (path.Length == 0 || !Directory.Exists(path))
+                {
+                    return (isRunning, foundLogs, foundPlugins, "");
+                }
+
+                foreach (string folder in GameIntegration.PluginFolders(path))
+                {
+                    try
+                    {
+                        foreach (string file in Directory.EnumerateFiles(folder, "*.log",
+                                     SearchOption.TopDirectoryOnly))
+                        {
+                            foundLogs.Add(file);
+                        }
+
+                        foreach (string file in Directory.EnumerateFiles(folder))
+                        {
+                            string name = Path.GetFileName(file);
+                            bool disabled = name.EndsWith(".asi.disabled", StringComparison.OrdinalIgnoreCase);
+                            bool enabled = name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase);
+                            if (!disabled && !enabled)
+                            {
+                                continue;
+                            }
+
+                            var info = new FileInfo(file);
+                            foundPlugins.Add(new LivePlugin(
+                                Path.GetRelativePath(path, file).Replace('\\', '/'),
+                                !disabled,
+                                info.Length,
+                                info.LastWriteTime));
+                        }
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        // A folder that cannot be listed contributes nothing.
+                    }
+                }
+
+                string? logPath = selectedLog is not null && File.Exists(selectedLog)
+                    ? selectedLog
+                    : foundLogs.OrderByDescending(File.GetLastWriteTime).FirstOrDefault();
+                string tail = "";
+                if (logPath is not null)
+                {
+                    try
+                    {
+                        tail = string.Join(Environment.NewLine, File.ReadLines(logPath).TakeLast(60));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        tail = "The log could not be read: " + exception.Message;
+                    }
+                }
+
+                return (isRunning, foundLogs, foundPlugins, tail);
+            });
+        }
+        finally
+        {
+            _liveRefreshing = false;
+        }
+
+        if (scan != _liveScan || _liveStatus is null)
+        {
+            return;
+        }
+
+        _liveStatus.Text = running
+            ? "Game is running · refreshing every few seconds · read-only"
+            : "Game is not running · press Refresh, or start the game";
+        _liveStatus.Foreground = Ui.Brush(running ? "GoodBrush" : "MutedBrush");
+
+        var orderedLogs = logs.OrderByDescending(File.GetLastWriteTime).ToList();
+        _liveLogUpdating = true;
+        try
+        {
+            _liveLogCombo.ItemsSource = orderedLogs;
+            _liveLogCombo.SelectedItem = selectedLog is not null && orderedLogs.Contains(selectedLog)
+                ? selectedLog
+                : orderedLogs.FirstOrDefault();
+        }
+        finally
+        {
+            _liveLogUpdating = false;
+        }
+
+        _liveLog.Text = logText.Length == 0
+            ? "No log file found beside the plugins."
+            : logText;
+
+        if (_liveBaseline.Count == 0)
+        {
+            _liveBaseline = plugins.ToDictionary(
+                plugin => plugin.RelativePath,
+                plugin => (plugin.Bytes, plugin.LastWrite),
+                StringComparer.OrdinalIgnoreCase);
+        }
+
+        RenderLivePlugins(plugins);
+        EnsureLiveTimer(running && IsActiveTab(Pages.Game, Tabs.GameLive));
+    }
+
+    private void RenderLivePlugins(IReadOnlyList<LivePlugin> plugins)
+    {
+        if (_livePlugins is null)
+        {
+            return;
+        }
+
+        Ui.Clear(_livePlugins);
+        if (plugins.Count == 0)
+        {
+            _livePlugins.Children.Add(Ui.Muted("No plugins found in the game folder.", true, 11));
+            return;
+        }
+
+        foreach (LivePlugin plugin in plugins.Take(60))
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            row.Children.Add(Ui.Text(plugin.RelativePath, null, true, 12));
+
+            bool changed = _liveBaseline.TryGetValue(plugin.RelativePath, out var baseline)
+                && (baseline.Bytes != plugin.Bytes || baseline.LastWrite != plugin.LastWrite);
+            var badges = new WrapPanel();
+            badges.Children.Add(Ui.Badge(plugin.Enabled ? "Enabled" : "Disabled",
+                plugin.Enabled ? "good" : "warn"));
+            if (changed)
+            {
+                badges.Children.Add(Ui.Badge("Changed on disk", "accent"));
+            }
+
+            Grid.SetColumn(badges, 1);
+            row.Children.Add(badges);
+
+            var meta = Ui.Muted($"{FormatBytes(plugin.Bytes)} · {plugin.LastWrite:HH:mm:ss}", false, 10.5);
+            meta.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(meta, 2);
+            row.Children.Add(meta);
+
+            _livePlugins.Children.Add(Ui.Inset(row, new Thickness(11, 7)));
+        }
+
+        if (plugins.Count > 60)
+        {
+            _livePlugins.Children.Add(Ui.Muted($"+{plugins.Count - 60} more plugin(s).", true, 11));
+        }
+    }
+
+    private void EnsureLiveTimer(bool active)
+    {
+        if (!active)
+        {
+            _liveTimer?.Stop();
+            return;
+        }
+
+        if (_liveTimer is null)
+        {
+            _liveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _liveTimer.Tick += (_, _) =>
+            {
+                if (!IsActiveTab(Pages.Game, Tabs.GameLive))
+                {
+                    _liveTimer?.Stop();
+                    return;
+                }
+
+                Ui.RunGuarded(this, "Live view", () => RefreshGameLiveAsync());
+            };
+        }
+
+        if (!_liveTimer.IsEnabled)
+        {
+            _liveTimer.Start();
         }
     }
 

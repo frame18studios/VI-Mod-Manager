@@ -149,11 +149,9 @@ public partial class MainWindow : Window
         SetupDragDrop();
         SetupShortcuts();
         ApplyDensity();
-        RefreshShellState();
         _pageIndex = ResolveStartPage();
         Opened += OnWindowOpened;
         Closing += (_, _) => SaveWindowState();
-        Go(_pageIndex);
     }
 
     private AppSettings Settings => _services.Settings.Current;
@@ -227,6 +225,13 @@ public partial class MainWindow : Window
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Margin = new Thickness(26, 0, 18, 18),
+            Content = new TextBlock
+            {
+                Text = "Loading…",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.6,
+            },
         };
         Grid.SetRow(_pageHost, 1);
         content.Children.Add(_pageHost);
@@ -1105,6 +1110,7 @@ public partial class MainWindow : Window
     {
         // Any library or deployment change can change drift; the Health tab rescans when shown.
         _healthDirty = true;
+        InvalidateTargetScanCaches();
         foreach (int index in _pages.Keys.OrderBy(index => index).ToList())
         {
             RefreshPage(index);

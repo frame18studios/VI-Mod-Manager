@@ -568,10 +568,26 @@ public sealed class GameIntegration
         }
 
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(detection.Folder));
+
+        // Only a process named like an executable in the folder can be running from it.
+        // Checking every process's module is slow and can hit access-denied processes.
+        var names = TopLevelExecutables(root)
+            .Select(path => Path.GetFileNameWithoutExtension(path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0)
+        {
+            return false;
+        }
+
         foreach (Process process in Process.GetProcesses())
         {
             try
             {
+                if (!names.Contains(process.ProcessName))
+                {
+                    continue;
+                }
+
                 string? path = process.MainModule?.FileName;
                 if (string.IsNullOrWhiteSpace(path))
                 {
