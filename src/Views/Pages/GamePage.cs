@@ -124,7 +124,7 @@ public partial class MainWindow
 
         var (gameCard, gameBody) = SectionCard("Loader and launch");
         gameBody.Children.Add(Ui.Muted(
-            "Darner loads winmm.dll from the game folder. VIMM installs its loader under that host name "
+            "The game loads its proxy DLL from the game folder. VIMM installs its loader under a DLL name the game imports (winmm.dll is the common host) "
             + "and keeps its config and log in the VIMM folder. "
             + "Game data and .asi files are never changed here.",
             true, 11.5));
@@ -135,7 +135,7 @@ public partial class MainWindow
         _gameInfo = Ui.Muted("Choose a game folder to detect the compatibility layer.", true, 11.5);
         gameBody.Children.Add(_gameInfo);
         var gameRow = new WrapPanel();
-        _gameLaunchButton = Ui.BusyBtn("Launch Darner", LaunchGameAsync, "primary chip",
+        _gameLaunchButton = Ui.BusyBtn("Launch game", LaunchGameAsync, "primary chip",
             "Start the game from this folder (explicit, never automatic)");
         gameRow.Children.Add(Spaced(_gameLaunchButton));
         _gameInstallButton = Ui.BusyBtn("Install loader", InstallGameLoaderAsync, "soft chip",
@@ -178,8 +178,8 @@ public partial class MainWindow
             "Save the delay into the loader config"));
         gameBody.Children.Add(delayRow);
         gameBody.Children.Add(Ui.Muted(
-            "Probe writes a log but runs nothing. Loading executes each .asi inside Darner; "
-            + "close Darner before installing or removing.", true, 10.5));
+            "Probe writes a log but runs nothing. Loading executes each .asi inside the game; "
+            + "close the game before installing or removing.", true, 10.5));
         root.Children.Add(gameCard);
 
         var (compatCard, compatBody) = SectionCard("Build compatibility",
@@ -365,7 +365,7 @@ public partial class MainWindow
         {
             if (snapshot.Running)
             {
-                lines.Add("Darner is running; loader files are locked until it closes.");
+                lines.Add("The game is running; loader files are locked until it closes.");
             }
 
             lines.Add(
@@ -942,14 +942,14 @@ public partial class MainWindow
 
         if (_viewModel.GameRunning(path))
         {
-            await Dialogs.Info(this, "Game integration", "Darner is already running.");
+            await Dialogs.Info(this, "Game integration", "The game is already running.");
             return;
         }
 
         bool confirmed = await Dialogs.Confirm(
             this,
-            "Launch Darner",
-            $"Start {Path.GetFileName(detection.LauncherPath ?? "darner.exe")} from\n{path}?\n\n"
+            "Launch game",
+            $"Start {Path.GetFileName(detection.LauncherPath ?? "the game")} from\n{path}?\n\n"
             + "This starts the game process, not a mod. The manager never launches it automatically.",
             confirmText: "Launch");
         if (!confirmed)
@@ -1005,7 +1005,7 @@ public partial class MainWindow
             RefreshGameIntegration();
             await Dialogs.Info(this, "Loader installed",
                 $"{result.HostName} · SHA-256 {result.LoaderSha256[..16]}…\n\n"
-                + "Start Darner once, then use View log. Probe mode runs no .asi file.");
+                + "Start the game once, then use View log. Probe mode runs no .asi file.");
         }
         catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
         {
@@ -1094,8 +1094,8 @@ public partial class MainWindow
         bool confirmed = await Dialogs.Confirm(this,
             enable ? "Enable .asi loading" : "Probe only",
             enable
-                ? "Load every .asi in this folder the next time Darner starts?\n\n"
-                  + "Each .asi is native code and runs inside Darner. Offline use only."
+                ? "Load every .asi in this folder the next time the game starts?\n\n"
+                  + "Each .asi is native code and runs inside the game. Offline use only."
                 : "Stop loading .asi files? The loader stays installed and only lists them.",
             enable ? "Enable" : "Probe only");
         if (!confirmed)
@@ -1149,7 +1149,7 @@ public partial class MainWindow
         if (tail.Length == 0)
         {
             await Dialogs.Info(this, "VIMM loader log",
-                "No run yet. Start Darner once with the loader installed, then open this again.");
+                "No run yet. Start the game once with the loader installed, then open this again.");
             return;
         }
 

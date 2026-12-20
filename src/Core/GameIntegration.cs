@@ -279,8 +279,10 @@ public sealed class GameIntegration
                 "Choose an existing game folder.");
         }
 
-        string launcher = Path.Combine(root, "darner.exe");
-        if (File.Exists(launcher))
+        IReadOnlyList<string> executables = TopLevelExecutables(root);
+        string? darner = executables.FirstOrDefault(path =>
+            string.Equals(Path.GetFileName(path), "darner.exe", StringComparison.OrdinalIgnoreCase));
+        if (darner is not null)
         {
             string game = Path.Combine(root, "game_scarlett_master.exe");
             return new GameDetection(
@@ -288,15 +290,254 @@ public sealed class GameIntegration
                 root,
                 DarnerHostName,
                 "Darner",
-                launcher,
+                darner,
                 File.Exists(game) ? game : null,
                 $"Darner detected. It loads {DarnerHostName} from this folder.");
         }
 
-        return new GameDetection(false, root, "", "", null, null,
-            "No known compatibility layer here. This build recognises Darner (darner.exe); "
-            + "another layer needs its own host rule before the loader can be installed.");
+        string? launcher = executables.FirstOrDefault();
+        if (launcher is null && !HasLoaderOrPlugins(root))
+        {
+            return new GameDetection(false, root, "", "", null, null,
+                "No executable was found in that folder. Pick the folder that contains the game or its launcher.");
+        }
+
+        string host = DetectHostName(root, executables);
+        string description = host == DarnerHostName ? "Windows multimedia proxy" : "Executable proxy";
+        string message = executables.Count == 0
+            ? $"No executable found; using {host} as the loader host."
+            : $"{executables.Count} executable(s) found. Loader host: {host}.";
+        return new GameDetection(true, root, host, description, launcher, null, message);
     }
+
+    /// <summary>Top-level executables, bounded and read-only.</summary>
+    public static IReadOnlyList<string> TopLevelExecutables(string folder)
+    {
+        try
+        {
+            return Directory
+                .EnumerateFiles(folder, "*.exe", SearchOption.TopDirectoryOnly)
+                .Take(64)
+                .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// Picks the DLL name the loader should shadow: an existing VIMM loader first (so mode changes
+    /// and removal keep working), then the first allowlisted DLL the game imports, then winmm.dll.
+    /// </summary>
+    public string DetectHostName(string folder, IReadOnlyList<string>? executables = null)
+    {
+        foreach (string host in ProxyHostNames)
+        {
+            string candidate = Path.Combine(folder, host);
+            if (File.Exists(candidate) && IsVimmLoader(candidate))
+            {
+                return host;
+            }
+        }
+
+        var imported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string exe in (executables ?? TopLevelExecutables(folder)).Take(8))
+        {
+            foreach (string dll in ReadImportedDlls(exe))
+            {
+                imported.Add(dll);
+            }
+        }
+
+        foreach (string host in ProxyHostNames)
+        {
+            if (imported.Contains(host))
+            {
+                return host;
+            }
+        }
+
+        return DarnerHostName;
+    }
+
+    private bool HasLoaderOrPlugins(string root)
+    {
+        if (ProxyHostNames.Any(host => File.Exists(Path.Combine(root, host))))
+        {
+            return true;
+        }
+
+        try
+        {
+            return Directory.EnumerateFiles(root, "*.asi*", SearchOption.TopDirectoryOnly).Any();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads the DLL names a PE image imports. Header-only, bounded and read-only; a malformed or
+    /// unreadable image returns an empty list instead of throwing.
+    /// </summary>
+    public static IReadOnlyList<string> ReadImportedDlls(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new BinaryReader(stream);
+            if (stream.Length < 0x40)
+            {
+                return Array.Empty<string>();
+            }
+
+            stream.Position = 0x3C;
+            int pe = reader.ReadInt32();
+            if (pe <= 0 || pe + 24 > stream.Length)
+            {
+                return Array.Empty<string>();
+            }
+
+            stream.Position = pe;
+            if (reader.ReadUInt32() != 0x00004550)
+            {
+                return Array.Empty<string>();
+            }
+
+            reader.ReadUInt16(); // machine
+            ushort sectionCount = reader.ReadUInt16();
+            reader.ReadUInt32(); // timestamp
+            reader.ReadUInt32(); // symbol table
+            reader.ReadUInt32(); // symbol count
+            ushort optionalSize = reader.ReadUInt16();
+            reader.ReadUInt16(); // characteristics
+
+            long optionalStart = stream.Position;
+            if (optionalSize < 96 || optionalStart + optionalSize > stream.Length)
+            {
+                return Array.Empty<string>();
+            }
+
+            ushort magic = reader.ReadUInt16();
+            bool pe32Plus = magic == 0x20b;
+            long directoryStart = optionalStart + (pe32Plus ? 112 : 96);
+            stream.Position = directoryStart + 8; // import directory is index 1
+            uint importRva = reader.ReadUInt32();
+            reader.ReadUInt32(); // import size
+            if (importRva == 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            long sectionStart = optionalStart + optionalSize;
+            var sections = new List<(uint VirtualAddress, uint VirtualSize, uint RawPointer, uint RawSize)>();
+            for (int index = 0; index < sectionCount && sectionStart + 40 <= stream.Length; index++)
+            {
+                stream.Position = sectionStart + index * 40;
+                reader.ReadBytes(8); // name
+                uint virtualSize = reader.ReadUInt32();
+                uint virtualAddress = reader.ReadUInt32();
+                uint rawSize = reader.ReadUInt32();
+                uint rawPointer = reader.ReadUInt32();
+                sections.Add((virtualAddress, virtualSize, rawPointer, rawSize));
+            }
+
+            long RvaToOffset(uint rva)
+            {
+                foreach (var section in sections)
+                {
+                    uint size = Math.Max(section.VirtualSize, section.RawSize);
+                    if (rva >= section.VirtualAddress && rva < section.VirtualAddress + size)
+                    {
+                        return section.RawPointer + (rva - section.VirtualAddress);
+                    }
+                }
+
+                return -1;
+            }
+
+            long descriptor = RvaToOffset(importRva);
+            if (descriptor < 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var names = new List<string>();
+            for (int index = 0; index < 64; index++)
+            {
+                stream.Position = descriptor + index * 20;
+                if (stream.Position + 20 > stream.Length)
+                {
+                    break;
+                }
+
+                reader.ReadUInt32(); // original first thunk
+                reader.ReadUInt32(); // timestamp
+                reader.ReadUInt32(); // forwarder chain
+                uint nameRva = reader.ReadUInt32();
+                reader.ReadUInt32(); // first thunk
+                if (nameRva == 0)
+                {
+                    break;
+                }
+
+                long nameOffset = RvaToOffset(nameRva);
+                if (nameOffset < 0 || nameOffset >= stream.Length)
+                {
+                    continue;
+                }
+
+                stream.Position = nameOffset;
+                var bytes = new List<byte>();
+                while (bytes.Count < 256 && stream.Position < stream.Length)
+                {
+                    byte value = reader.ReadByte();
+                    if (value == 0)
+                    {
+                        break;
+                    }
+
+                    bytes.Add(value);
+                }
+
+                string name = System.Text.Encoding.ASCII.GetString(bytes.ToArray());
+                if (name.Length > 0)
+                {
+                    names.Add(name);
+                }
+            }
+
+            return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>Known DLL names a loader can safely shadow in a game folder, best first.</summary>
+    public static readonly string[] ProxyHostNames =
+    {
+        "winmm.dll",
+        "dinput8.dll",
+        "dsound.dll",
+        "version.dll",
+        "xinput1_3.dll",
+        "xinput9_1_0.dll",
+        "xinput1_4.dll",
+        "d3d9.dll",
+        "d3d11.dll",
+        "dxgi.dll",
+        "winhttp.dll",
+        "wininet.dll",
+        "iphlpapi.dll",
+        "bcrypt.dll",
+        "dbghelp.dll",
+    };
 
     /// <summary>
     /// Cheap, read-only check that the game or its launcher is running. It never starts, stops or
@@ -310,42 +551,31 @@ public sealed class GameIntegration
             return false;
         }
 
-        var names = new List<string>();
-        if (!string.IsNullOrWhiteSpace(detection.LauncherPath))
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(detection.Folder));
+        foreach (Process process in Process.GetProcesses())
         {
-            names.Add(Path.GetFileNameWithoutExtension(detection.LauncherPath));
-        }
-
-        if (!string.IsNullOrWhiteSpace(detection.GameExecutablePath))
-        {
-            names.Add(Path.GetFileNameWithoutExtension(detection.GameExecutablePath));
-        }
-
-        foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            Process[] processes;
             try
             {
-                processes = Process.GetProcessesByName(name);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
+                string? path = process.MainModule?.FileName;
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
 
-            try
-            {
-                if (processes.Length > 0)
+                string full = Path.GetFullPath(path);
+                if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
+                    || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
+            catch (Exception)
+            {
+                // Access denied or an exited process: observational only.
+            }
             finally
             {
-                foreach (Process process in processes)
-                {
-                    DisposeQuietly(process);
-                }
+                process.Dispose();
             }
         }
 
@@ -378,7 +608,7 @@ public sealed class GameIntegration
 
         if (IsGameRunning(detection.Folder))
         {
-            throw new InvalidOperationException("Darner is already running.");
+            throw new InvalidOperationException("The game is already running.");
         }
 
         TargetGuardResult guard = Preflight(detection.Folder);
@@ -388,7 +618,7 @@ public sealed class GameIntegration
         }
 
         string launcher = detection.LauncherPath
-            ?? throw new PackageException("The compatibility layer executable was not found.");
+            ?? throw new PackageException("No executable was found in the game folder.");
         var start = new ProcessStartInfo
         {
             FileName = launcher,
@@ -397,9 +627,10 @@ public sealed class GameIntegration
         };
 
         using Process? process = Process.Start(start)
-            ?? throw new InvalidOperationException("The compatibility layer did not start.");
+            ?? throw new InvalidOperationException("The game executable did not start.");
         int processId = process.Id;
-        RecordSession(detection.Folder, detection.HostName, "launched", "Darner started by the manager.");
+        RecordSession(detection.Folder, detection.HostName, "launched",
+            $"{Path.GetFileName(launcher)} started by the manager.");
         return new GameLaunchResult(processId, launcher);
     }
 
@@ -961,6 +1192,33 @@ public sealed class GameIntegration
         });
     }
 
+    /// <summary>
+    /// Finds the loader file: the preferred host if anything is there, else any known host that
+    /// holds a VIMM loader. Returns the host name and its full path.
+    /// </summary>
+    private string ResolveLoaderHost(string root, string preferred, out string loaderPath)
+    {
+        string preferredPath = Path.Combine(root, preferred);
+        if (File.Exists(preferredPath))
+        {
+            loaderPath = preferredPath;
+            return preferred;
+        }
+
+        foreach (string host in ProxyHostNames)
+        {
+            string candidate = Path.Combine(root, host);
+            if (File.Exists(candidate) && IsVimmLoader(candidate))
+            {
+                loaderPath = candidate;
+                return host;
+            }
+        }
+
+        loaderPath = preferredPath;
+        return preferred;
+    }
+
     public AsiLoaderStatus Inspect(string? folder)
     {
         GameDetection detection = Detect(folder);
@@ -971,9 +1229,9 @@ public sealed class GameIntegration
                 detection.Message);
         }
 
-        string loaderPath = detection.HostName.Length == 0
-            ? ""
-            : Path.Combine(root, detection.HostName);
+        string host = ResolveLoaderHost(root,
+            detection.HostName.Length == 0 ? DarnerHostName : detection.HostName,
+            out string loaderPath);
         string configPath = ConfigPath(root);
         string legacyConfigPath = LegacyConfigPath(root);
 
@@ -995,17 +1253,17 @@ public sealed class GameIntegration
         string message;
         if (!loaderPresent)
         {
-            message = $"{detection.HostDescription} · {detection.HostName} · loader not installed";
+            message = $"{detection.HostDescription} · {host} · loader not installed";
         }
         else if (!loaderMatches)
         {
             message = IsVimmLoader(loaderPath)
-                ? $"{detection.HostName} is an older build · install again to update it"
-                : $"{detection.HostName} is not the VIMM loader. Remove it before reinstalling.";
+                ? $"{host} is an older build · install again to update it"
+                : $"{host} is not the VIMM loader. Remove it before reinstalling.";
         }
         else
         {
-            message = $"{detection.HostDescription} · {detection.HostName} · "
+            message = $"{detection.HostDescription} · {host} · "
                 + (probe ? "probing (no .asi loaded)" : "loading .asi");
             if (lastRun.Length > 0)
             {
@@ -1013,7 +1271,7 @@ public sealed class GameIntegration
             }
         }
 
-        return new AsiLoaderStatus(root, true, detection.HostName, loaderPresent, loaderMatches,
+        return new AsiLoaderStatus(root, true, host, loaderPresent, loaderMatches,
             configPresent, probe, logPath, lastRun, message);
     }
 
@@ -1080,6 +1338,30 @@ public sealed class GameIntegration
         RemoveOwnLegacyConfig(legacyConfigPath);
         RemoveLegacyLoader(root);
 
+        // One loader per folder: drop duplicates of ours under other known host names.
+        foreach (string other in ProxyHostNames)
+        {
+            if (string.Equals(other, detection.HostName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string candidate = Path.Combine(root, other);
+            if (!File.Exists(candidate) || !IsVimmLoader(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                File.Delete(candidate);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A locked duplicate is reported by the next Inspect; the main host is installed.
+            }
+        }
+
         if (!Matches(loaderPath, _loaderHash))
         {
             throw new PackageException(
@@ -1103,7 +1385,7 @@ public sealed class GameIntegration
         }
 
         string root = detection.Folder;
-        string loaderPath = Path.Combine(root, detection.HostName);
+        string host = ResolveLoaderHost(root, detection.HostName, out string loaderPath);
         string configPath = ConfigPath(root);
 
         if (!File.Exists(loaderPath) || !Matches(loaderPath, _loaderHash))
@@ -1123,7 +1405,7 @@ public sealed class GameIntegration
         WriteConfig(configPath, mode);
         RemoveOwnLegacyConfig(LegacyConfigPath(root));
 
-        RecordSession(root, detection.HostName,
+        RecordSession(root, host,
             mode == AsiLoadMode.Probe ? "probe" : "load",
             "Loader mode changed.");
     }
@@ -1142,7 +1424,7 @@ public sealed class GameIntegration
             throw new PackageException(guard.Message);
         }
         string root = detection.Folder;
-        string loaderPath = Path.Combine(root, detection.HostName);
+        string host = ResolveLoaderHost(root, detection.HostName, out string loaderPath);
         string configPath = ConfigPath(root);
         string legacyConfigPath = LegacyConfigPath(root);
 
@@ -1157,7 +1439,32 @@ public sealed class GameIntegration
             }
             else
             {
-                kept.Add(detection.HostName + " (not ours)");
+                kept.Add(host + " (not ours)");
+            }
+        }
+
+        // A loader left under another known host is still ours; remove the duplicate too.
+        foreach (string other in ProxyHostNames)
+        {
+            if (string.Equals(other, host, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string candidate = Path.Combine(root, other);
+            if (!File.Exists(candidate) || !IsVimmLoader(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                File.Delete(candidate);
+                loaderRemoved = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                kept.Add(other + " (locked)");
             }
         }
 
@@ -1202,10 +1509,10 @@ public sealed class GameIntegration
             }
         }
 
-        RecordSession(root, detection.HostName, "removed",
+        RecordSession(root, host, "removed",
             loaderRemoved ? "Loader removed." : "Nothing of ours to remove.");
 
-        return new AsiLoaderRemoveResult(root, detection.HostName, loaderRemoved, configRemoved, kept);
+        return new AsiLoaderRemoveResult(root, host, loaderRemoved, configRemoved, kept);
     }
 
     /// <summary>Older installs wrote a second name beside the host alias; the alias is all the

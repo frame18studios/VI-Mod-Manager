@@ -90,6 +90,48 @@ public sealed class GameIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void AnyFolderWithAnExecutableCanBeTheGameFolder()
+    {
+        string folder = Path.Combine(_root, "generic-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Combine(folder, "whatever.exe"), Array.Empty<byte>());
+
+        var game = new GameIntegration(_loader);
+
+        GameDetection detection = game.Detect(folder);
+
+        Assert.True(detection.IsGameFolder);
+        Assert.EndsWith("whatever.exe", detection.LauncherPath);
+        Assert.False(string.IsNullOrWhiteSpace(detection.HostName));
+    }
+
+    [Fact]
+    public void DetectHostNamePrefersAnExistingLoaderUnderAnotherHost()
+    {
+        string folder = Path.Combine(_root, "host-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Combine(folder, "dinput8.dll"), _loader);
+
+        var game = new GameIntegration(_loader);
+
+        Assert.Equal("dinput8.dll", game.DetectHostName(folder));
+    }
+
+    [Fact]
+    public void InspectFindsTheLoaderUnderAnotherKnownHost()
+    {
+        string folder = MakeDarnerFolder();
+        File.WriteAllBytes(Path.Combine(folder, "dinput8.dll"), _loader);
+
+        var game = new GameIntegration(_loader);
+        AsiLoaderStatus status = game.Inspect(folder);
+
+        Assert.True(status.LoaderPresent);
+        Assert.True(status.LoaderMatches);
+        Assert.Equal("dinput8.dll", status.HostName);
+    }
+
+    [Fact]
     public void InstallWritesOnlyTheHostLoaderAndProbeConfig()
     {
         string folder = MakeDarnerFolder();
