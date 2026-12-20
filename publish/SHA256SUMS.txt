@@ -1,2 +1,2 @@
-50ef8dfaa043c3a0ac90f4f121851a6de5f5343415445f177acf118342a11f44  ViModManager-light.exe
+3dd9ef97e94fdfa27e365879e6cdfac8f245946205cf19f7c9bbc8f65506d6a3  ViModManager-light.exe
 a3735ebcbb7a7aa51709a67fac01f6efd2c95093b47a521ff413b01f5b327603  ViModManager.exe
