@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -25,6 +26,7 @@ public partial class MainWindow
     private Button _gameSafeModeButton = null!;
     private Button _gameOrderButton = null!;
     private Button _gameBuildButton = null!;
+    private NumericUpDown _gameDelayBox = null!;
     private StackPanel _gameCompatPanel = null!;
     private StackPanel _gamePluginsPanel = null!;
     private StackPanel _gameReadinessPanel = null!;
@@ -155,6 +157,24 @@ public partial class MainWindow
             "Give this game executable a version name for compatibility checks");
         gameRow.Children.Add(Spaced(_gameBuildButton));
         gameBody.Children.Add(gameRow);
+        var delayRow = Ui.HStack(8);
+        delayRow.Margin = new Thickness(0, 6, 0, 0);
+        delayRow.Children.Add(Ui.Muted("Loader delay", false, 11.5));
+        _gameDelayBox = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = 10000,
+            Increment = 50,
+            FormatString = "0",
+            Width = 110,
+        };
+        AutomationProperties.SetName(_gameDelayBox, "Loader delay in milliseconds");
+        AutomationProperties.SetHelpText(_gameDelayBox,
+            "How long the loader waits before loading .asi files.");
+        delayRow.Children.Add(_gameDelayBox);
+        delayRow.Children.Add(Ui.BusyBtn("Apply delay", ApplyLoaderDelayAsync, "ghost chip",
+            "Save the delay into the loader config"));
+        gameBody.Children.Add(delayRow);
         gameBody.Children.Add(Ui.Muted(
             "Probe writes a log but runs nothing. Loading executes each .asi inside Darner; "
             + "close Darner before installing or removing.", true, 10.5));
@@ -181,6 +201,18 @@ public partial class MainWindow
         logActions.Children.Add(Spaced(Ui.Btn("Refresh", RefreshGameIntegration, "ghost chip")));
         logActions.Children.Add(Spaced(Ui.Btn("Copy", CopyGameLog, "ghost chip",
             "Copy the tail to the clipboard")));
+        logActions.Children.Add(Spaced(Ui.Btn("Open log file", () =>
+        {
+            string log = Path.Combine(GameFolder(), GameIntegration.LogFolderName, GameIntegration.LogFileName);
+            if (File.Exists(log))
+            {
+                RevealInExplorer(log);
+            }
+            else
+            {
+                Notify("No loader log yet. Start the game once with the loader installed.", "info");
+            }
+        }, "ghost chip")));
         logBody.Children.Add(logActions);
         root.Children.Add(logCard);
 
@@ -371,6 +403,11 @@ public partial class MainWindow
         _gameSafeModeButton.Content = currentConfig.SafeMode ? "Safe mode: on" : "Safe mode: off";
         _gameOrderButton.IsEnabled = currentStatus.GameDetected;
         _gameBuildButton.IsEnabled = currentStatus.GameDetected;
+        if (_gameDelayBox is not null && !_gameDelayBox.IsFocused)
+        {
+            _gameDelayBox.Value = currentConfig.DelayMs;
+            _gameDelayBox.IsEnabled = installed;
+        }
 
         RenderGameCompatibility(snapshot.Build, snapshot.Compatibility);
         RenderGamePlugins(snapshot.Preflight.Plugins, snapshot.Preflight.Log);
@@ -745,8 +782,27 @@ public partial class MainWindow
         }
     }
 
-    private async Task LabelGameBuildAsync()
+    private async Task ApplyLoaderDelayAsync()
     {
+        int delay = (int)Math.Clamp((double)(_gameDelayBox?.Value ?? 0m), 0, 10000);
+        string path = GameFolder();
+        try
+        {
+            await Task.Run(() =>
+            {
+                AsiConfig config = _viewModel.GameConfig(path);
+                _viewModel.SaveGameLoaderConfig(path, config.SafeMode, delay);
+            });
+            RefreshGameIntegration();
+            Notify($"Loader delay set to {delay} ms.", "good");
+        }
+        catch (Exception exception) when (exception is PackageException or IOException or UnauthorizedAccessException)
+        {
+            await Dialogs.Info(this, "Could not save the loader delay", exception.Message);
+        }
+    }
+
+    private async Task LabelGameBuildAsync()    {
         string path = GameFolder();
         GameFingerprint? fingerprint = _viewModel.GameFingerprint(path);
         if (fingerprint is null)
@@ -1058,6 +1114,9 @@ public partial class MainWindow
         Grid.SetColumn(save, 2);
         folderRow.Children.Add(save);
         folderBody.Children.Add(folderRow);
+        folderBody.Children.Add(Ui.Btn("Open backup folder",
+            () => OpenFolderInExplorer(_services.Manager.SaveGames.BackupRoot), "ghost chip",
+            "Per-profile save backups, stored locally"));
         root.Children.Add(folderCard);
 
         var (backupCard, backupBody) = SectionCard("Backups",
