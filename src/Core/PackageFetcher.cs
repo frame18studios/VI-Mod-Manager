@@ -268,12 +268,40 @@ public static class PackageFetcher
             bool loginGate = knownHost && LoginMarkerPattern.IsMatch(html);
             bool blocked = loginGate || (captcha && knownHost);
             var ordered = RankCandidates(uri, html);
+            List<string> candidates = ordered.Select(item => item.Url).ToList();
 
             // Resolvers only read what the page itself publishes. Known hosts with a gate refuse
             // outright; other pages keep the old behaviour of trying a link already in the HTML.
-            Uri? resolved = blocked
-                ? null
-                : await ResolveHostDownloadAsync(uri, html, http, cancellationToken).ConfigureAwait(false);
+            Uri? resolved;
+            if (blocked)
+            {
+                resolved = null;
+            }
+            else if (IsHost(uri, "github.com")
+                     && uri.AbsolutePath.Contains("/releases", StringComparison.OrdinalIgnoreCase))
+            {
+                // A release can publish several builds (and an index lists several releases), so
+                // collect them all and let the caller choose instead of silently taking the first.
+                List<Uri> options = await CollectGitHubOptionsAsync(uri, html, http, cancellationToken)
+                    .ConfigureAwait(false);
+                if (options.Count > 0)
+                {
+                    candidates = options.Select(item => item.ToString())
+                        .Concat(candidates)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    resolved = options.FirstOrDefault(IsArchiveUri);
+                }
+                else
+                {
+                    resolved = null;
+                }
+            }
+            else
+            {
+                resolved = await ResolveHostDownloadAsync(uri, html, http, cancellationToken).ConfigureAwait(false);
+            }
+
             Uri? download = blocked ? null : resolved ?? BestArchive(ordered);
 
             if (download is null && !blocked && !captcha && ordered.Count > 0 && ordered[0].Score >= 6)
@@ -292,7 +320,7 @@ public static class PackageFetcher
                         : "That page links downloads through a button this tool cannot follow without signing in. Open it, then paste the file link."
                 : null;
 
-            return new PageProbe(uri, download, ordered.Select(item => item.Url).ToList(), note);
+            return new PageProbe(uri, download, candidates, note);
         }
         finally
         {
@@ -777,10 +805,6 @@ public static class PackageFetcher
         HttpClient http,
         CancellationToken cancellationToken)
     {
-        if (IsHost(page, "github.com") && page.AbsolutePath.Contains("/releases", StringComparison.OrdinalIgnoreCase))
-        {
-            return await ResolveGitHubAsync(page, html, http, cancellationToken).ConfigureAwait(false);
-        }
 
         if (IsHost(page, "mediafire.com"))
         {
@@ -795,19 +819,23 @@ public static class PackageFetcher
         return null;
     }
 
-    private static async Task<Uri?> ResolveGitHubAsync(
+    private static bool IsArchiveUri(Uri uri) => HasArchiveExtension(uri.AbsolutePath);
+
+    /// <summary>
+    /// Every asset a GitHub release publishes (from the page and its lazy expanded-assets
+    /// fragment), archives first, followed by the release pages linked from a releases index.
+    /// Read-only; no script runs and nothing is signed in.
+    /// </summary>
+    private static async Task<List<Uri>> CollectGitHubOptionsAsync(
         Uri page,
         string html,
         HttpClient http,
         CancellationToken cancellationToken)
     {
-        Uri? asset = FirstGitHubAsset(page, html);
-        if (asset is not null)
-        {
-            return asset;
-        }
+        var assets = new List<Uri>();
+        AddGitHubAssets(page, html, assets);
 
-        // Modern release pages lazy-load the asset list through an include-fragment element.
+        string? fragmentHtml = null;
         foreach (Match match in IncludeFragmentPattern.Matches(html))
         {
             Uri? fragment = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["src"].Value));
@@ -817,61 +845,65 @@ public static class PackageFetcher
                 continue;
             }
 
-            string fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
-            asset = FirstGitHubAsset(fragment, fragmentHtml);
-            if (asset is not null)
+            fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
+            AddGitHubAssets(fragment, fragmentHtml, assets);
+            break;
+        }
+
+        if (fragmentHtml is null)
+        {
+            foreach (Match match in AnchorPattern.Matches(html))
             {
-                return asset;
+                Uri? fragment = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
+                if (fragment is null
+                    || !fragment.AbsolutePath.Contains("/expanded_assets/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
+                AddGitHubAssets(fragment, fragmentHtml, assets);
+                break;
             }
         }
 
-        // Older pages expose the same fragment as a plain anchor; read it without running
-        // scripts or signing in.
+        var options = new List<Uri>();
+        options.AddRange(assets.Where(IsArchiveUri));
+        options.AddRange(assets.Where(asset => !IsArchiveUri(asset)));
+
+        // The releases index links each version; offer those pages too so the user can pick one.
         foreach (Match match in AnchorPattern.Matches(html))
         {
-            Uri? fragment = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
-            if (fragment is null || !fragment.AbsolutePath.Contains("/expanded_assets/", StringComparison.OrdinalIgnoreCase))
+            Uri? absolute = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
+            if (absolute is null
+                || !IsHost(absolute, "github.com")
+                || !absolute.AbsolutePath.Contains("/releases/tag/", StringComparison.OrdinalIgnoreCase)
+                || absolute.Equals(page))
             {
                 continue;
             }
 
-            string fragmentHtml = await ReadPageAsync(http, fragment, cancellationToken).ConfigureAwait(false);
-            asset = FirstGitHubAsset(fragment, fragmentHtml);
-            if (asset is not null)
-            {
-                return asset;
-            }
+            options.Add(absolute);
         }
 
-        return null;
+        return options.Distinct().Take(12).ToList();
     }
 
-    private static Uri? FirstGitHubAsset(Uri page, string html)
+    private static void AddGitHubAssets(Uri page, string html, List<Uri> assets)
     {
-        Uri? fallback = null;
         foreach (Match match in AnchorPattern.Matches(html))
         {
             Uri? absolute = AbsoluteHttps(page, WebUtility.HtmlDecode(match.Groups["href"].Value));
             if (absolute is null
                 || !GitHubAssetPattern.IsMatch(absolute.AbsolutePath)
-                || IsSourceArchive(absolute, match.Groups["text"].Value))
+                || IsSourceArchive(absolute, match.Groups["text"].Value)
+                || assets.Contains(absolute))
             {
                 continue;
             }
 
-            string path = absolute.AbsolutePath;
-            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".oiv", StringComparison.OrdinalIgnoreCase))
-            {
-                return absolute;
-            }
-
-            fallback ??= absolute;
+            assets.Add(absolute);
         }
-
-        return fallback;
     }
 
     private static bool IsSourceArchive(Uri candidate, string label)

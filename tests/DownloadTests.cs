@@ -381,6 +381,57 @@ public sealed class DownloadTests : IDisposable
     }
 
     [Fact]
+    public async Task GitHubReleaseExposesEveryAssetForChoice()
+    {
+        const string tagPage = "<html><include-fragment "
+            + "src='https://github.com/owner/repo/releases/expanded_assets/v2'></include-fragment></html>";
+        const string fragment = "<html>"
+            + "<a href='/owner/repo/releases/download/v2/a-larp.zip'>a</a>"
+            + "<a href='/owner/repo/releases/download/v2/b-victory.zip'>b</a>"
+            + "<a href='/owner/repo/releases/download/v2/SHA256SUMS.txt'>sums</a>"
+            + "<a href='/owner/repo/archive/refs/tags/v2.zip'>Source code (zip)</a></html>";
+
+        using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                request.RequestUri!.AbsolutePath.Contains("expanded_assets", StringComparison.Ordinal)
+                    ? fragment
+                    : tagPage,
+                Encoding.UTF8,
+                "text/html"),
+            RequestMessage = request,
+        }));
+
+        PageProbe probe = await PackageFetcher.ProbeAsync(
+            "https://github.com/owner/repo/releases/tag/v2", CancellationToken.None, client);
+
+        Assert.EndsWith("/releases/download/v2/a-larp.zip", probe.Download!.AbsolutePath,
+            StringComparison.Ordinal);
+        Assert.Contains(probe.Candidates, item => item.EndsWith("b-victory.zip", StringComparison.Ordinal));
+        Assert.Contains(probe.Candidates, item => item.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal));
+        Assert.DoesNotContain(probe.Candidates, item => item.Contains("/archive/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GitHubReleasesIndexListsVersions()
+    {
+        const string index = "<html>"
+            + "<a href='/owner/repo/releases/tag/v1'>v1</a>"
+            + "<a href='/owner/repo/releases/tag/v2'>v2</a></html>";
+        using var client = new HttpClient(new StubHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(index, Encoding.UTF8, "text/html"),
+            RequestMessage = request,
+        }));
+
+        PageProbe probe = await PackageFetcher.ProbeAsync(
+            "https://github.com/owner/repo/releases/", CancellationToken.None, client);
+
+        Assert.Contains(probe.Candidates, item => item.EndsWith("/releases/tag/v1", StringComparison.Ordinal));
+        Assert.Contains(probe.Candidates, item => item.EndsWith("/releases/tag/v2", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AutoLimitAndSettingsDefaultsAreExplicit()
     {
         var settings = new AppSettings();

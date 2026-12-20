@@ -322,10 +322,14 @@ public partial class MainWindow
         void ShowCandidates(IReadOnlyList<string> candidates)
         {
             candidatesPanel.Children.Clear();
-            foreach (string candidate in candidates.Where(item => !HasArchiveOnly(item)).Take(4))
+            foreach (string candidate in candidates.Take(8))
             {
                 string captured = candidate;
-                var chip = Ui.Btn(ShortLink(candidate), () => AddLink(captured), "ghost chip", candidate);
+                var chip = Ui.Btn(ShortLink(candidate), () =>
+                {
+                    url.Text = captured;
+                    Ui.RunGuarded(dialog, "Fetch", FetchAsync);
+                }, "ghost chip", candidate);
                 chip.Margin = new Thickness(0, 0, 6, 4);
                 candidatesPanel.Children.Add(chip);
             }
@@ -441,6 +445,19 @@ public partial class MainWindow
                         continue;
                     }
 
+                    // A release page can publish several builds (and an index several releases):
+                    // never guess silently - list them and let the user pick.
+                    if (targetUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                        && targetUri.AbsolutePath.Contains("/releases", StringComparison.OrdinalIgnoreCase)
+                        && probe.Candidates.Count > 1)
+                    {
+                        status.IsVisible = true;
+                        status.Text = $"{probe.Candidates.Count} files or versions found - choose one below.";
+                        progress.IsVisible = false;
+                        ShowCandidates(probe.Candidates);
+                        continue;
+                    }
+
                     Uri download = probe.Download;
                     status.Text = string.Equals(download.AbsoluteUri, probe.Page.AbsoluteUri, StringComparison.OrdinalIgnoreCase)
                         ? $"Downloading {index + 1} of {targets.Count} · {download.Host}…"
@@ -498,7 +515,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    status.IsVisible = false;
+                    status.IsVisible = candidatesPanel.Children.Count > 0;
                 }
 
                 if (failures.Count > 0)
@@ -1177,12 +1194,6 @@ public partial class MainWindow
 
         _services.Settings.Save();
     }
-
-    private static bool HasArchiveOnly(string link) =>
-        link.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-        || link.EndsWith(".7z", StringComparison.OrdinalIgnoreCase)
-        || link.EndsWith(".rar", StringComparison.OrdinalIgnoreCase)
-        || link.EndsWith(".oiv", StringComparison.OrdinalIgnoreCase);
 
     private static string ShortHash(string value) =>
         value.Length <= 16 ? value : value[..16] + "…";
