@@ -22,6 +22,9 @@ public sealed record ThemePresetInfo(
 /// <summary>Applies the customizable palette, gradient surfaces, corner roundness, and type scale at runtime.</summary>
 public static class ThemeManager
 {
+    /// <summary>Raised after a palette is applied, so window chrome and other surfaces can follow.</summary>
+    public static event Action? ThemeChanged;
+
     public static readonly IReadOnlyList<ThemePresetInfo> Presets = new ThemePresetInfo[]
     {
         new("Aurora", "Violet core, cyan rim", "#8b5cf6", "#22d3ee", "#07080e", "#0c0e17", "#12141f", "#f4f6fc", "#98a0b8"),
@@ -334,6 +337,8 @@ public static class ThemeManager
             app.Resources["ControlRadius"] = new CornerRadius(control);
             app.Resources["ChipRadius"] = new CornerRadius(chip);
         }
+
+        ThemeChanged?.Invoke();
     }
 
     public static void ApplyPreset(AppSettings settings, ThemePresetInfo preset)

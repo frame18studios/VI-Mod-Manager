@@ -65,20 +65,19 @@ public partial class MainWindow
             Watermark = "items",
         };
         AutomationProperties.SetName(_trashMaxBox, "Maximum recycle-bin items");
-        var policyRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
+        var policyRow = new WrapPanel();
         var daysRow = Ui.HStack(8);
         daysRow.Children.Add(Ui.Muted("Days", false, 11.5));
         daysRow.Children.Add(_trashRetentionBox);
+        daysRow.Margin = new Thickness(0, 0, 16, 8);
         policyRow.Children.Add(daysRow);
         var itemsRow = Ui.HStack(8);
         itemsRow.Children.Add(Ui.Muted("Items", false, 11.5));
         itemsRow.Children.Add(_trashMaxBox);
-        itemsRow.Margin = new Thickness(12, 0, 0, 0);
-        Grid.SetColumn(itemsRow, 1);
+        itemsRow.Margin = new Thickness(0, 0, 16, 8);
         policyRow.Children.Add(itemsRow);
         var save = Ui.Btn("Save limits", SaveTrashPolicy, "primary chip");
-        save.Margin = new Thickness(12, 0, 0, 0);
-        Grid.SetColumn(save, 2);
+        save.Margin = new Thickness(0, 0, 0, 8);
         policyRow.Children.Add(save);
         policyBody.Children.Add(policyRow);
         _trashPolicyNote = Ui.Muted("", true, 10.5);

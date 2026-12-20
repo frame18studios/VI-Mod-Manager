@@ -93,14 +93,13 @@ public partial class MainWindow
         var detect = Ui.Btn("Detect", DetectGameFolder, "soft chip",
             "Check the folder for a supported game and loader host");
         detect.Margin = new Thickness(8, 0, 0, 0);
-        var folderRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
+        var folderRow = Ui.VStack(8);
         folderRow.Children.Add(_gamePathBox);
-        Grid.SetColumn(browse, 1);
-        folderRow.Children.Add(browse);
-        Grid.SetColumn(save, 2);
-        folderRow.Children.Add(save);
-        Grid.SetColumn(detect, 3);
-        folderRow.Children.Add(detect);
+        var folderButtons = new WrapPanel();
+        folderButtons.Children.Add(Spaced(browse));
+        folderButtons.Children.Add(Spaced(save));
+        folderButtons.Children.Add(Spaced(detect));
+        folderRow.Children.Add(folderButtons);
         folderBody.Children.Add(folderRow);
 
         var savedRow = Ui.HStack(8);

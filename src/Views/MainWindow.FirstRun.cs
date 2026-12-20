@@ -104,19 +104,17 @@ public partial class MainWindow
             gameInfo.Text = "Detected from a running process: " + folder;
         }, "ghost chip", "Fill the game folder from a running game");
         gameRunning.Margin = new Thickness(8, 0, 0, 0);
-        var gameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
+        var gameRow = Ui.VStack(8);
         gameRow.Children.Add(gameBox);
-        Grid.SetColumn(gameBrowse, 1);
-        gameRow.Children.Add(gameBrowse);
-        Grid.SetColumn(gameDetect, 2);
-        gameRow.Children.Add(gameDetect);
-        Grid.SetColumn(gameRunning, 3);
-        gameRow.Children.Add(gameRunning);
+        var gameButtons = new WrapPanel();
+        gameButtons.Children.Add(Spaced(gameBrowse));
+        gameButtons.Children.Add(Spaced(gameDetect));
+        gameButtons.Children.Add(Spaced(gameRunning));
+        gameRow.Children.Add(gameButtons);
         body.Children.Add(Ui.FormField(
             "Game folder",
             "Optional. Used for the loader, launch and session tools on the Game page.",
             gameRow));
-
         body.Children.Add(gameInfo);
 
         var presetNames = ThemeManager.Presets.Select(preset => preset.Name).ToList();

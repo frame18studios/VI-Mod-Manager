@@ -433,14 +433,7 @@ internal static class Ui
         AutomationProperties.SetHelpText(toggle, help ?? name);
         if (changed is not null)
         {
-            bool suppress = false;
-            toggle.IsCheckedChanged += (_, _) =>
-            {
-                if (!suppress)
-                {
-                    changed(toggle.IsChecked == true);
-                }
-            };
+            toggle.IsCheckedChanged += (_, _) => changed(toggle.IsChecked == true);
         }
 
         return toggle;
@@ -480,7 +473,7 @@ internal static class Ui
         foreach (var (label, value) in rows)
         {
             var labelBlock = Muted(label, true, 11.5);
-            labelBlock.MinWidth = 132;
+            labelBlock.MinWidth = 150;
             labelBlock.Margin = new Thickness(0, 0, 16, 8);
             labelBlock.VerticalAlignment = VerticalAlignment.Top;
             Grid.SetRow(labelBlock, index);

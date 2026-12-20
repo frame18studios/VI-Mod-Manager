@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Input;
 
@@ -36,6 +37,7 @@ internal sealed class TabStrip
             button.Classes.Add("tab");
             ToolTip.SetTip(button, label);
             AutomationProperties.SetName(button, label);
+            AutomationProperties.SetControlTypeOverride(button, AutomationControlType.TabItem);
             AutomationProperties.SetHelpText(button,
                 $"{name} tab {index + 1} of {labels.Count}. Use Left and Right arrow keys to switch.");
             button.Click += (_, _) => Select(position);
@@ -76,6 +78,8 @@ internal sealed class TabStrip
             BorderBrush = Ui.Brush("LineBrush"),
             BorderThickness = new Thickness(1),
         };
+        AutomationProperties.SetName(Root, name);
+        AutomationProperties.SetControlTypeOverride(Root, AutomationControlType.Tab);
         Select(labels.Count == 0 ? 0 : Math.Clamp(selected, 0, labels.Count - 1), notify: false);
     }
 

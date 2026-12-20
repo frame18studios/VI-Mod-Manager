@@ -53,14 +53,11 @@ public partial class MainWindow
 
         foreach (var profile in profiles)
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto,Auto,Auto") };
             var marker = Ui.AccentMark();
-            marker.VerticalAlignment = VerticalAlignment.Center;
-            marker.Margin = new Thickness(0, 0, 14, 0);
-            grid.Children.Add(marker);
+            marker.VerticalAlignment = VerticalAlignment.Top;
+            marker.Margin = new Thickness(0, 6, 12, 0);
 
             var info = Ui.VStack(4);
-            Grid.SetColumn(info, 1);
             var nameRow = Ui.HStack(8);
             nameRow.Children.Add(Ui.Text(profile.Name, null, false, 14, FontWeight.SemiBold));
             if (string.Equals(Settings.AppliedProfile, profile.Name, StringComparison.OrdinalIgnoreCase))
@@ -71,36 +68,26 @@ public partial class MainWindow
             info.Children.Add(nameRow);
             info.Children.Add(Ui.Muted(
                 $"{profile.CreatedAt}  ·  {profile.Enabled.Count} mod(s)  ·  {profile.Config.Sum(entry => entry.Value.Count)} value(s)",
-                false, 11.5));
-            grid.Children.Add(info);
+                true, 11.5));
+            Grid.SetColumn(info, 1);
 
-            var switchTo = Ui.BusyBtn("Switch", () => SwitchProfileAsync(profile), "primary chip",
-                "Apply this profile and deploy only what differs");
-            switchTo.Margin = new Thickness(10, 0, 6, 0);
-            Grid.SetColumn(switchTo, 2);
-            grid.Children.Add(switchTo);
+            var head = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            head.Children.Add(marker);
+            head.Children.Add(info);
 
-            var apply = Ui.BusyBtn("Values only", () => ApplyProfileAsync(profile), "soft chip",
-                "Restore settings and enabled flags without changing the deployment");
-            apply.Margin = new Thickness(0, 0, 6, 0);
-            Grid.SetColumn(apply, 3);
-            grid.Children.Add(apply);
+            var actions = new WrapPanel { Margin = new Thickness(26, 4, 0, 0) };
+            actions.Children.Add(Spaced(Ui.BusyBtn("Switch", () => SwitchProfileAsync(profile), "primary chip",
+                "Apply this profile and deploy only what differs")));
+            actions.Children.Add(Spaced(Ui.BusyBtn("Values only", () => ApplyProfileAsync(profile), "soft chip",
+                "Restore settings and enabled flags without changing the deployment")));
+            actions.Children.Add(Spaced(Ui.BusyBtn("Export pack", () => ExportModpackAsync(profile), "soft chip")));
+            actions.Children.Add(Spaced(Ui.BusyBtn("Rename", () => RenameProfileAsync(profile), "ghost chip")));
+            actions.Children.Add(Spaced(Ui.BusyBtn("Delete", () => DeleteProfileAsync(profile), "danger chip")));
 
-            var pack = Ui.BusyBtn("Export pack", () => ExportModpackAsync(profile), "soft chip");
-            pack.Margin = new Thickness(0, 0, 6, 0);
-            Grid.SetColumn(pack, 4);
-            grid.Children.Add(pack);
-
-            var rename = Ui.BusyBtn("Rename", () => RenameProfileAsync(profile), "ghost chip");
-            rename.Margin = new Thickness(0, 0, 6, 0);
-            Grid.SetColumn(rename, 5);
-            grid.Children.Add(rename);
-
-            var delete = Ui.BusyBtn("Delete", () => DeleteProfileAsync(profile), "danger chip");
-            Grid.SetColumn(delete, 6);
-            grid.Children.Add(delete);
-
-            _profilesPanel.Children.Add(Ui.Panel(grid, "tight"));
+            var entry = Ui.VStack(2);
+            entry.Children.Add(head);
+            entry.Children.Add(actions);
+            _profilesPanel.Children.Add(Ui.Panel(entry, "tight"));
         }
 
         RefreshSidebarProfile();

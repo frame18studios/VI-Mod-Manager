@@ -62,7 +62,7 @@ public partial class MainWindow
         {
             var mod = mods[position];
             int index = position;
-            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto") };
+            var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
 
             var handle = new TextBlock
             {
@@ -93,13 +93,13 @@ public partial class MainWindow
                     _orderDragId = null;
                 }
             };
-            rowGrid.Children.Add(handle);
+            topRow.Children.Add(handle);
 
             var indexBadge = Ui.Badge((index + 1).ToString("00", CultureInfo.InvariantCulture),
                 mod.Enabled ? "accent" : null);
             indexBadge.Margin = new Thickness(0, 0, 14, 0);
             Grid.SetColumn(indexBadge, 1);
-            rowGrid.Children.Add(indexBadge);
+            topRow.Children.Add(indexBadge);
 
             var info = Ui.VStack(3);
             info.VerticalAlignment = VerticalAlignment.Center;
@@ -118,7 +118,7 @@ public partial class MainWindow
             info.Children.Add(title);
             info.Children.Add(Ui.Muted($"{mod.Kind} · {_viewModel.DeployableSummary(mod)}", false, 11.5));
             Grid.SetColumn(info, 2);
-            rowGrid.Children.Add(info);
+            topRow.Children.Add(info);
 
             ToggleSwitch enabled = Ui.Toggle(
                 $"Include {mod.Name} in deployment",
@@ -130,10 +130,13 @@ public partial class MainWindow
             enabled.Margin = new Thickness(14, 0);
             enabled.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(enabled, 3);
-            rowGrid.Children.Add(enabled);
+            topRow.Children.Add(enabled);
 
-            var rowActions = Ui.HStack(6);
-            rowActions.VerticalAlignment = VerticalAlignment.Center;
+            var rowActions = new WrapPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 6, 0, 0),
+            };
             var first = Ui.IconBtn("⇤", () => MoveModToAndFocus(mod.Id, 0), "Move to top");
             first.IsEnabled = index > 0;
             var up = Ui.IconBtn("▲", () => MoveModAndFocus(mod.Id, -1), "Move up");
@@ -141,14 +144,15 @@ public partial class MainWindow
             var down = Ui.IconBtn("▼", () => MoveModAndFocus(mod.Id, 1), "Move down");
             down.IsEnabled = index < mods.Count - 1;
             var open = Ui.Btn("Open", () => SelectMod(mod.Id), "soft chip", "Open in Library");
-            rowActions.Children.Add(first);
-            rowActions.Children.Add(up);
-            rowActions.Children.Add(down);
-            rowActions.Children.Add(open);
-            Grid.SetColumn(rowActions, 4);
-            rowGrid.Children.Add(rowActions);
+            rowActions.Children.Add(Spaced(first));
+            rowActions.Children.Add(Spaced(up));
+            rowActions.Children.Add(Spaced(down));
+            rowActions.Children.Add(Spaced(open));
 
-            Border rowPanel = Ui.Panel(rowGrid, "tight");
+            var rowBody = Ui.VStack(0);
+            rowBody.Children.Add(topRow);
+            rowBody.Children.Add(rowActions);
+            Border rowPanel = Ui.Panel(rowBody, "tight");
             rowPanel.Focusable = true;
             AutomationProperties.SetName(rowPanel,
                 $"{index + 1}. {mod.Name}. {(mod.Enabled ? "Included" : "Held")}. "

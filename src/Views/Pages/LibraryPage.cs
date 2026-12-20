@@ -242,6 +242,12 @@ public partial class MainWindow
             _selectedModId = filtered.FirstOrDefault()?.Id;
         }
 
+        int selectedIndex = filtered.FindIndex(mod => mod.Id == _selectedModId);
+        if (selectedIndex >= _modShown)
+        {
+            _modShown = ((selectedIndex / ModPageSize) + 1) * ModPageSize;
+        }
+
         var visible = filtered.Take(_modShown).ToList();
         Ui.Clear(_modCards);
         _modRowButtons.Clear();
@@ -1081,7 +1087,7 @@ public partial class MainWindow
         var (card, body) = SectionCard("Mod details");
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("140,*"),
+            ColumnDefinitions = new ColumnDefinitions("170,*"),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto,Auto"),
         };
         AddDetailRow(grid, 0, "Package", mod.Package);

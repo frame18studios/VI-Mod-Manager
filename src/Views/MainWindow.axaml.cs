@@ -152,6 +152,8 @@ public partial class MainWindow : Window
         _pageIndex = ResolveStartPage();
         Opened += OnWindowOpened;
         Closing += (_, _) => SaveWindowState();
+        ThemeManager.ThemeChanged += ApplyWindowChrome;
+        Closed += (_, _) => ThemeManager.ThemeChanged -= ApplyWindowChrome;
     }
 
     private AppSettings Settings => _services.Settings.Current;
@@ -383,6 +385,7 @@ public partial class MainWindow : Window
     {
         var titles = Ui.VStack(2);
         _pageTitle = Ui.Text(Sections[0].Title, "page-title", true);
+        AutomationProperties.SetHeadingLevel(_pageTitle, 1);
         _subtitleText = Ui.Muted(Sections[0].Subtitle, true, 12);
         titles.Children.Add(_pageTitle);
         titles.Children.Add(_subtitleText);
@@ -417,13 +420,16 @@ public partial class MainWindow : Window
         Button add = Ui.BusyBtn("Add mods", ShowAddModsAsync, "primary",
             "Import a mod, fetch a download link, or build one from your own files.", Icons.Import);
 
-        var actions = Ui.HStack(8);
-        actions.VerticalAlignment = VerticalAlignment.Center;
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        actions.Children.Add(searchButton);
-        actions.Children.Add(_undoPill);
-        actions.Children.Add(deploy);
-        actions.Children.Add(add);
+        var actions = new WrapPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        foreach (Control action in new Control[] { searchButton, _undoPill, deploy, add })
+        {
+            action.Margin = new Thickness(0, 0, 8, 4);
+            actions.Children.Add(action);
+        }
 
         _statusPill = Ui.StatusPill("VANILLA", "neutral");
         _statusDetail = Ui.Muted("", true, 11);
@@ -440,9 +446,9 @@ public partial class MainWindow : Window
         _busyBar = new ProgressBar
         {
             IsIndeterminate = true,
-            Width = 64,
-            Height = 4,
-            MinHeight = 4,
+            Width = 90,
+            Height = 5,
+            MinHeight = 5,
             VerticalAlignment = VerticalAlignment.Center,
         };
         busyBody.Children.Add(_busyBar);
@@ -1027,7 +1033,9 @@ public partial class MainWindow : Window
         _pageHost.Content = page;
         foreach (var (sectionIndex, button) in _navButtons)
         {
-            button.IsChecked = sectionIndex == index;
+            bool active = sectionIndex == index;
+            button.IsChecked = active;
+            AutomationProperties.SetItemStatus(button, active ? "Selected" : null);
         }
 
         _pageTitle.Text = Sections[index].Title;
@@ -1172,7 +1180,7 @@ public partial class MainWindow : Window
         var host = new Border
         {
             Child = content,
-            Padding = new Thickness(0, 14, 10, 34),
+            Padding = new Thickness(0, 14, 10, 40),
         };
 
         return new ScrollViewer

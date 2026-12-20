@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -75,6 +76,8 @@ public partial class MainWindow
             int target = index;
             var button = new Button { Content = SettingsTabs[index].Label, Margin = new Thickness(0, 0, 4, 0) };
             button.Classes.Add("tab");
+            AutomationProperties.SetName(button, SettingsTabs[index].Label);
+            AutomationProperties.SetControlTypeOverride(button, AutomationControlType.TabItem);
             button.Click += (_, _) => SelectSettingsTab(target);
             tabRow.Children.Add(button);
             _settingsTabButtons.Add(button);
@@ -103,6 +106,7 @@ public partial class MainWindow
             bool active = position == _settingsTabIndex;
             button.Classes.Clear();
             Ui.AddClasses(button, active ? "tab selected" : "tab");
+            AutomationProperties.SetItemStatus(button, active ? "Selected" : null);
         }
 
         if (_settingsTabBody is null)

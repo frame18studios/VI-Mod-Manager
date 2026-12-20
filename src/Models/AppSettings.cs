@@ -12,7 +12,7 @@ public sealed class AppSettings
     public const double MinWindowHeight = 660;
     public const double DefaultWindowWidth = 1280;
     public const double DefaultWindowHeight = 820;
-    public const double MinLibraryListWidth = 260;
+    public const double MinLibraryListWidth = 320;
     public const double MaxLibraryListWidth = 760;
     public const double DefaultLibraryListWidth = 460;
 

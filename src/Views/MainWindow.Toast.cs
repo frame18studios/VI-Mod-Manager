@@ -114,6 +114,15 @@ public partial class MainWindow
         {
             Child = row,
             Tag = id,
+            Opacity = 0,
+            Transitions = new Avalonia.Animation.Transitions
+            {
+                new Avalonia.Animation.DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(140),
+                },
+            },
         };
         toast.Classes.Add("toast");
         if (normalized != "info")
@@ -129,6 +138,7 @@ public partial class MainWindow
 
         _toasts.Add(toast);
         _toastHost.Children.Add(toast);
+        Dispatcher.UIThread.Post(() => toast.Opacity = 1, DispatcherPriority.Background);
         while (_toasts.Count > MaxToasts)
         {
             DismissToast(_toasts[0]);

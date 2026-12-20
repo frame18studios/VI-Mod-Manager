@@ -34,28 +34,18 @@ public partial class MainWindow
         var root = Ui.VStack(14);
 
         var (card, body) = SectionCard("Target path");
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto") };
+        var row = Ui.VStack(8);
         _targetPath = Ui.Field("Path to the deployment folder");
         row.Children.Add(_targetPath);
 
-        var browse = Ui.BusyBtn("Browse", ChooseTargetAsync, "ghost chip");
-        browse.Margin = new Thickness(10, 0, 8, 0);
-        Grid.SetColumn(browse, 1);
-        row.Children.Add(browse);
-
-        var save = Ui.Btn("Save", SaveTarget, "primary chip");
-        Grid.SetColumn(save, 2);
-        row.Children.Add(save);
-
-        var refresh = Ui.Btn("Rescan", RescanTarget, "ghost chip");
-        refresh.Margin = new Thickness(8, 0, 8, 0);
-        Grid.SetColumn(refresh, 3);
-        row.Children.Add(refresh);
-
-        var openExplorer = Ui.Btn("Open", () => RevealInExplorer(_services.Settings.Current.TargetPath.Trim()),
-            "soft chip", "Open the target folder in File Explorer");
-        Grid.SetColumn(openExplorer, 4);
-        row.Children.Add(openExplorer);
+        var buttons = new WrapPanel();
+        buttons.Children.Add(Spaced(Ui.BusyBtn("Browse", ChooseTargetAsync, "ghost chip")));
+        buttons.Children.Add(Spaced(Ui.Btn("Save", SaveTarget, "primary chip")));
+        buttons.Children.Add(Spaced(Ui.Btn("Rescan", RescanTarget, "ghost chip")));
+        buttons.Children.Add(Spaced(Ui.Btn("Open",
+            () => RevealInExplorer(_services.Settings.Current.TargetPath.Trim()),
+            "soft chip", "Open the target folder in File Explorer")));
+        row.Children.Add(buttons);
 
         body.Children.Add(row);
 

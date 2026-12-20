@@ -163,8 +163,8 @@ public partial class MainWindow
             var dialog = new Window
             {
                 Title = "Jump to",
-                Width = 620,
-                Height = 470,
+                Width = 680,
+                Height = 540,
                 CanResize = false,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ShowInTaskbar = false,

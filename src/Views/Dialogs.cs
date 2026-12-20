@@ -353,7 +353,7 @@ public static class Dialogs
         var dialog = new Window
         {
             Title = title,
-            Width = 520,
+            Width = 560,
             MaxHeight = 720,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
