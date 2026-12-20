@@ -80,9 +80,9 @@
 
   <!-- Long-form reading text: descriptions, dialog messages. Code, paths and hashes stay mono. -->
   <Style Selector="TextBlock.prose">
-    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CrimsonPro#Crimson Pro" />
-    <Setter Property="FontSize" Value="{DynamicResource FontSize_14}" />
-    <Setter Property="LineHeight" Value="{DynamicResource LineHeight_14}" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/Lora#Lora" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSize_15}" />
+    <Setter Property="LineHeight" Value="{DynamicResource LineHeight_15}" />
   </Style>
 
   <Style Selector="TextBlock.tag">

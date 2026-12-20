@@ -71,7 +71,7 @@ public partial class App : Application
             ThemeManager.Apply(services.Settings.Current);
             LogFont("body", "avares://ViModManager/Assets/Fonts/GeneralSans#General Sans");
             LogFont("display", "avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk");
-            LogFont("prose", "avares://ViModManager/Assets/Fonts/CrimsonPro#Crimson Pro");
+            LogFont("prose", "avares://ViModManager/Assets/Fonts/Lora#Lora");
             LogFont("mono", "avares://ViModManager/Assets/Fonts/AzeretMono#Azeret Mono");
             AppLog.Info($"Startup: services ready in {startup.ElapsedMilliseconds} ms.");
             AppLog.Info($"Startup: theme applied in {startup.ElapsedMilliseconds} ms.");
