@@ -67,8 +67,9 @@ public sealed class ReleaseToolingTests : IDisposable
         Directory.CreateDirectory(logs);
         AppLog.Configure(logs);
         AppLog.Info($"user {Environment.UserName} did something; token in url https://x.example/a?secret=ABC123");
-        // Ensure a log file exists regardless of static logger state in the test host.
-        File.WriteAllText(Path.Combine(logs, "vimm.log"),
+        // Ensure a log file exists regardless of static logger state in the test host. Use a
+        // separate name: AppLog holds vimm.log open for the life of the process.
+        File.WriteAllText(Path.Combine(logs, "fixture.log"),
             $"user {Environment.UserName} did something; token in url https://x.example/a?secret=ABC123\n", Encoding.UTF8);
 
         var settings = new AppSettings { TargetPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "game"), ConfirmDelete = true };
