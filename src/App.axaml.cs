@@ -8,7 +8,6 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using ViModManager.Core;
 using ViModManager.Views;
-
 namespace ViModManager;
 
 public partial class App : Application
@@ -70,6 +69,10 @@ public partial class App : Application
             }
 
             ThemeManager.Apply(services.Settings.Current);
+            LogFont("body", "avares://ViModManager/Assets/Fonts/GeneralSans#General Sans");
+            LogFont("display", "avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk");
+            LogFont("prose", "avares://ViModManager/Assets/Fonts/Lora#Lora");
+            LogFont("mono", "avares://ViModManager/Assets/Fonts/JetBrainsMono#JetBrains Mono");
             AppLog.Info($"Startup: services ready in {startup.ElapsedMilliseconds} ms.");
             AppLog.Info($"Startup: theme applied in {startup.ElapsedMilliseconds} ms.");
             desktop.MainWindow = new MainWindow(services);
@@ -168,5 +171,21 @@ public partial class App : Application
                 },
             },
         };
+    }
+
+    private static void LogFont(string role, string family)
+    {
+        try
+        {
+            var fontFamily = FontFamily.Parse(family);
+            bool normal = FontManager.Current.TryGetGlyphTypeface(new Typeface(fontFamily), out _);
+            bool semiBold = FontManager.Current.TryGetGlyphTypeface(
+                new Typeface(fontFamily, FontStyle.Normal, FontWeight.SemiBold), out _);
+            AppLog.Info($"Startup: {role} font resolved (normal={normal}, semibold={semiBold}): {family}");
+        }
+        catch (Exception exception)
+        {
+            AppLog.Warn($"Startup: {role} font failed: {exception.Message}");
+        }
     }
 }

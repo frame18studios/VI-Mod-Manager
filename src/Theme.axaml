@@ -4,18 +4,18 @@
   <!-- ============================================================ typography -->
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource BgBrush}" />
-    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/GeneralSans#General Sans" />
     <Setter Property="FontSize" Value="{DynamicResource FontBody}" />
   </Style>
 
   <Style Selector="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/GeneralSans#General Sans" />
     <Setter Property="LineHeight" Value="{DynamicResource FontBodyLine}" />
   </Style>
 
   <Style Selector="TextBlock.display">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontDisplay}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontDisplayLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -23,7 +23,7 @@
   </Style>
 
   <Style Selector="TextBlock.h1">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontH1}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH1Line}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -31,7 +31,7 @@
   </Style>
 
   <Style Selector="TextBlock.h2">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontH2}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontH2Line}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -59,7 +59,7 @@
   </Style>
 
   <Style Selector="TextBlock.stat">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/CabinetGrotesk#Cabinet Grotesk" />
     <Setter Property="FontSize" Value="{DynamicResource FontStat}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontStatLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -72,14 +72,21 @@
   </Style>
 
   <Style Selector="TextBlock.mono">
-    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, monospace" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/JetBrainsMono#JetBrains Mono" />
     <Setter Property="FontSize" Value="{DynamicResource FontMono}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontMonoLine}" />
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
   </Style>
 
+  <!-- Long-form reading text: descriptions, dialog messages. Code, paths and hashes stay mono. -->
+  <Style Selector="TextBlock.prose">
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/Lora#Lora" />
+    <Setter Property="FontSize" Value="{DynamicResource FontSize_14}" />
+    <Setter Property="LineHeight" Value="{DynamicResource LineHeight_14}" />
+  </Style>
+
   <Style Selector="TextBlock.tag">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/GeneralSans#General Sans" />
     <Setter Property="FontSize" Value="{DynamicResource FontCaption}" />
     <Setter Property="LineHeight" Value="{DynamicResource FontCaptionLine}" />
     <Setter Property="FontWeight" Value="SemiBold" />
@@ -348,7 +355,7 @@
 
   <!-- =============================================================== buttons -->
   <Style Selector="Button">
-    <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, sans-serif" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/GeneralSans#General Sans" />
     <Setter Property="FontSize" Value="{DynamicResource FontBody}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="CornerRadius" Value="{DynamicResource ControlRadius}" />
@@ -626,7 +633,7 @@
   <Style Selector="TextBox.readout">
     <Setter Property="Background" Value="{DynamicResource InsetBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
-    <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, monospace" />
+    <Setter Property="FontFamily" Value="avares://ViModManager/Assets/Fonts/JetBrainsMono#JetBrains Mono" />
     <Setter Property="FontSize" Value="{DynamicResource FontMono}" />
     <Setter Property="CornerRadius" Value="{DynamicResource CardRadius}" />
     <Setter Property="Padding" Value="16" />

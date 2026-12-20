@@ -1022,7 +1022,7 @@ public partial class MainWindow
         body.Children.Add(Ui.Display(mod.Name));
         if (!string.IsNullOrWhiteSpace(mod.Description) && mod.Description != "No description provided.")
         {
-            body.Children.Add(Ui.Muted(mod.Description, true, 12.5));
+            body.Children.Add(Ui.Text(mod.Description, "prose muted", true, 14));
         }
 
         bool fomodChoices = !mod.HasManifest && mod.AutoDeploy

@@ -12,6 +12,8 @@ VI Mod Manager is licensed under the MIT License in [LICENSE](LICENSE). The appl
 | MicroCom.Runtime | 0.11.0 | MIT | [MicroCom](https://github.com/kekekeks/MicroCom) |
 | SharpCompress | 0.50.12 | MIT | [SharpCompress](https://github.com/adamhathcock/sharpcompress) |
 | Tmds.DBus.Protocol | 0.21.3 | MIT | [Tmds.DBus](https://github.com/tmds/Tmds.DBus) |
+| General Sans, Cabinet Grotesk, Lora (Fontshare) | static weights bundled in `src/Assets/Fonts` | ITF Free Font License (FFL) | [Fontshare](https://www.fontshare.com/), [terms](https://www.fontshare.com/terms) |
+| JetBrains Mono | static 400/600 bundled in `src/Assets/Fonts/JetBrainsMono` | SIL Open Font License 1.1 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), license text beside the fonts |
 
 ## Related projects (not bundled)
 

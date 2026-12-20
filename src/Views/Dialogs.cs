@@ -384,7 +384,8 @@ public static class Dialogs
             TextWrapping = TextWrapping.Wrap,
             Foreground = Ui.Brush("TextBrush"),
         };
-        Ui.BindTextTokens(text, 13);
+        text.Classes.Add("prose");
+        Ui.BindTextTokens(text, 14);
 
         return new ScrollViewer
         {
