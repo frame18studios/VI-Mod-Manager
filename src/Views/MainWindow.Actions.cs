@@ -64,8 +64,113 @@ public partial class MainWindow
         await ImportPathsAsync(folders.Select(folder => folder.TryGetLocalPath()).OfType<string>().ToList());
     }
 
-    private async Task ImportPathsAsync(IReadOnlyList<string> paths, int attempt = 0)
+    /// <summary>
+    /// Shows what an import will add before anything is written: per-item file counts, manifest
+    /// problems and destinations already provided by deployed mods. Read-only; Cancel is focused.
+    /// </summary>
+    private async Task<bool> PreviewImportAsync(IReadOnlyList<string> paths)
     {
+        if (paths.Count == 0)
+        {
+            return false;
+        }
+
+        var deployed = _viewModel.Mods
+            .SelectMany(mod => mod.InstalledFiles)
+            .Select(file => file.Destination)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var lines = new List<string>();
+        var conflicts = new List<string>();
+        int totalFiles = 0;
+        foreach (string path in paths.Take(20))
+        {
+            string display = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+            if (OivPackage.IsOiv(path))
+            {
+                lines.Add($"{display} · .oiv installer - reviewed after its loose files are translated");
+                continue;
+            }
+
+            try
+            {
+                List<PackageFile> files;
+                string note = "";
+                if (Directory.Exists(path))
+                {
+                    PackageContents contents = await Task.Run(() => Packages.InspectFolder(path));
+                    files = contents.Manifest is null
+                        ? (await Task.Run(() => Packages.SafeFolderFiles(path)))
+                            .Select(name => new PackageFile(name, name))
+                            .ToList()
+                        : Packages.Files(contents.Manifest);
+                    note = contents.ManifestError is { } folderError ? " · manifest: " + folderError : "";
+                }
+                else if (Packages.IsZip(path))
+                {
+                    PackageContents contents = await Task.Run(() => Packages.Inspect(path));
+                    files = contents.Manifest is null
+                        ? await Task.Run(() => Packages.AutoFiles(path))
+                        : Packages.Files(contents.Manifest);
+                    note = contents.ManifestError is { } zipError ? " · manifest: " + zipError : "";
+                }
+                else
+                {
+                    files = new List<PackageFile> { new(path, Path.GetFileName(path)) };
+                }
+
+                try
+                {
+                    Packages.ValidateDestinations(files);
+                }
+                catch (PackageException exception)
+                {
+                    note += " · " + exception.Message;
+                }
+
+                totalFiles += files.Count;
+                foreach (PackageFile file in files)
+                {
+                    if (deployed.Contains(file.Destination))
+                    {
+                        conflicts.Add($"{display}: {file.Destination}");
+                    }
+                }
+
+                lines.Add($"{display} · {files.Count} file(s){note}");
+            }
+            catch (Exception exception)
+            {
+                lines.Add($"{display} · will be reported after import: {exception.Message}");
+            }
+        }
+
+        if (paths.Count > 20)
+        {
+            lines.Add($"+{paths.Count - 20} more item(s).");
+        }
+
+        string message = $"Import {paths.Count} item(s), {totalFiles} file(s) in total?\n\n"
+            + string.Join("\n", lines);
+        if (conflicts.Count > 0)
+        {
+            message += $"\n\n⚠ {conflicts.Count} destination(s) are already provided by deployed mods:\n"
+                + string.Join("\n", conflicts.Take(10))
+                + (conflicts.Count > 10 ? $"\n+{conflicts.Count - 10} more" : "")
+                + "\n\nLoad order decides the winner; you can change it on the Load order page.";
+        }
+
+        message += "\n\nNothing is written until you confirm.";
+        return await Dialogs.Confirm(this, "Import preview", message, "Import");
+    }
+
+    private async Task ImportPathsAsync(IReadOnlyList<string> paths, int attempt = 0, bool preview = true)
+    {
+        if (preview && !await PreviewImportAsync(paths))
+        {
+            return;
+        }
+
         int imported = 0;
         ModRecord? last = null;
         var errors = new List<string>();
@@ -197,7 +302,7 @@ public partial class MainWindow
                 "Retry");
             if (retry)
             {
-                await ImportPathsAsync(failedPaths, attempt + 1);
+                await ImportPathsAsync(failedPaths, attempt + 1, preview: false);
             }
         }
     }

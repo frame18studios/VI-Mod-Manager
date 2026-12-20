@@ -20,6 +20,7 @@ public partial class MainWindow
     private bool _suppressGameCombo;
     private TextBlock _gameFolderInfo = null!;
     private ContentControl _gamePreflightHost = null!;
+    private ContentControl _gameCrashHost = null!;
     private TextBlock _gameInfo = null!;
     private Button _gameInstallButton = null!;
     private Button _gameLaunchButton = null!;
@@ -165,6 +166,8 @@ public partial class MainWindow
         gameBody.Children.Add(Ui.Inset(_gameReadinessPanel, new Thickness(12)));
         _gamePreflightHost = new ContentControl();
         gameBody.Children.Add(_gamePreflightHost);
+        _gameCrashHost = new ContentControl();
+        gameBody.Children.Add(_gameCrashHost);
         _gameInfo = Ui.Muted("Choose a game folder to detect the compatibility layer.", true, 11.5);
         gameBody.Children.Add(_gameInfo);
         var gameRow = new WrapPanel();
@@ -483,6 +486,8 @@ public partial class MainWindow
             _gameDelayBox.IsEnabled = installed;
         }
 
+        RenderGameCrashAssist(snapshot, installed, currentConfig);
+
         RenderGameCompatibility(snapshot.Build, snapshot.Compatibility);
         RenderGamePlugins(snapshot.Preflight.Plugins, snapshot.Preflight.Log);
         RenderGameReadiness(snapshot, path);
@@ -597,6 +602,72 @@ public partial class MainWindow
             alignActions);
     }
 
+    private void RenderGameCrashAssist(
+        GameIntegrationSnapshot snapshot,
+        bool installed,
+        AsiConfig config)
+    {
+        if (_gameCrashHost is null)
+        {
+            return;
+        }
+
+        AsiLogSummary log = snapshot.Preflight.Log;
+        if (log.Failed > 0)
+        {
+            var failed = FailedPluginNames(snapshot.Preflight.Plugins, log);
+            var failedEnabled = snapshot.Preflight.Plugins
+                .Where(plugin => plugin.Enabled && failed.Contains(plugin.FileName))
+                .ToList();
+
+            var actions = Ui.HStack(6);
+            if (failedEnabled.Count > 0)
+            {
+                actions.Children.Add(Ui.Btn("Disable failed", () => Ui.RunGuarded(this,
+                    "Disable failed plugins", () => DisableFailedPluginsAsync(failedEnabled)),
+                    "danger chip"));
+            }
+
+            if (installed && !config.SafeMode)
+            {
+                actions.Children.Add(Ui.Btn("Enable safe mode", () => Ui.RunGuarded(this,
+                    "Safe mode", ToggleGameSafeModeAsync), "soft chip"));
+            }
+
+            _gameCrashHost.Content = Ui.Banner("warn", "Last run had plugin failures",
+                $"{log.Failed} plugin(s) failed. Disable them, or start once in safe mode to isolate the cause.",
+                actions.Children.Count == 0 ? null : actions);
+        }
+        else if (snapshot.Preflight.GameChangedSinceLastSession)
+        {
+            _gameCrashHost.Content = Ui.Banner("info", "The game executable changed",
+                "A game update can break plugins. Check the build label and compatibility list below.");
+        }
+        else
+        {
+            _gameCrashHost.Content = null;
+        }
+    }
+
+    private static HashSet<string> FailedPluginNames(
+        IReadOnlyList<AsiPluginInfo> plugins,
+        AsiLogSummary log)
+    {
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string failure in log.Failures)
+        {
+            foreach (AsiPluginInfo plugin in plugins)
+            {
+                if (failure.Contains(plugin.FileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    failed.Add(plugin.FileName);
+                }
+            }
+        }
+
+        return failed;
+    }
+
     private void RenderGameCompatibility(
         GameBuildRecord? build,
         IReadOnlyList<ModGameCompatibility> rows)
@@ -680,17 +751,7 @@ public partial class MainWindow
             return;
         }
 
-        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string failure in log.Failures)
-        {
-            foreach (AsiPluginInfo plugin in plugins)
-            {
-                if (failure.Contains(plugin.FileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    failed.Add(plugin.FileName);
-                }
-            }
-        }
+        var failed = FailedPluginNames(plugins, log);
 
         foreach (AsiPluginInfo plugin in filtered.Take(50))
         {
