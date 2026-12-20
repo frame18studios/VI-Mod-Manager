@@ -64,13 +64,14 @@ public partial class MainWindow
         await ImportPathsAsync(folders.Select(folder => folder.TryGetLocalPath()).OfType<string>().ToList());
     }
 
-    private async Task ImportPathsAsync(IReadOnlyList<string> paths)
+    private async Task ImportPathsAsync(IReadOnlyList<string> paths, int attempt = 0)
     {
         int imported = 0;
         ModRecord? last = null;
         var errors = new List<string>();
         var notes = new List<string>();
-        BeginBusy(paths.Count == 1 ? "Importing package…" : $"Importing {paths.Count} items…");
+        var failedPaths = new List<string>();
+        BeginBusy(paths.Count == 1 ? "Importing mod…" : $"Importing {paths.Count} items…");
         try
         {
             for (int index = 0; index < paths.Count; index++)
@@ -89,6 +90,7 @@ public partial class MainWindow
                     catch (Exception exception)
                     {
                         errors.Add($"{display}: {exception.Message}");
+                        failedPaths.Add(path);
                         continue;
                     }
 
@@ -139,6 +141,7 @@ public partial class MainWindow
                 catch (Exception exception)
                 {
                     errors.Add($"{Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar))}: {exception.Message}");
+                    failedPaths.Add(path);
                 }
             }
         }
@@ -147,22 +150,34 @@ public partial class MainWindow
             EndBusy();
         }
 
-        RefreshAll();
         if (last is not null)
         {
             _selectedModId = last.Id;
+        }
+
+        RefreshAll();
+        if (last is not null)
+        {
             Go(Pages.Library);
         }
 
         string message = $"Imported {imported} item(s).";
         if (notes.Count > 0)
         {
-            message += "\n\nNotes:\n" + string.Join("\n", notes.Take(8));
+            message += "\n\nNotes:\n" + string.Join("\n", notes.Take(12));
+            if (notes.Count > 12)
+            {
+                message += $"\n+{notes.Count - 12} more note(s).";
+            }
         }
 
         if (errors.Count > 0)
         {
-            message += "\n\nFailed:\n" + string.Join("\n", errors.Take(8));
+            message += "\n\nFailed:\n" + string.Join("\n", errors.Take(20));
+            if (errors.Count > 20)
+            {
+                message += $"\n+{errors.Count - 20} more failure(s).";
+            }
         }
 
         string title = errors.Count > 0
@@ -171,6 +186,17 @@ public partial class MainWindow
                 ? "Import complete with notes"
                 : "Import complete";
         await Dialogs.Info(this, title, message);
+
+        if (failedPaths.Count > 0 && attempt < 2)
+        {
+            bool retry = await Dialogs.Confirm(this, "Retry failed imports",
+                $"{failedPaths.Count} item(s) could not be imported. Try them again?",
+                "Retry");
+            if (retry)
+            {
+                await ImportPathsAsync(failedPaths, attempt + 1);
+            }
+        }
     }
 
     private async Task<string?> TargetDirOrWarnAsync(bool warn = true)

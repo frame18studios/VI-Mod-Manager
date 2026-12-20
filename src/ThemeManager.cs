@@ -101,18 +101,105 @@ public static class ThemeManager
     private static void SetToken(Application app, string key, double value) =>
         app.Resources[key] = value;
 
+    /// <summary>Resolved colours for one theme, including contrast-safe semantic colours.</summary>
+    public sealed record ThemePalette(
+        Color Background,
+        Color Surface,
+        Color Panel,
+        Color Text,
+        Color Muted,
+        Color Accent,
+        Color AccentAlt,
+        Color OnAccent,
+        Color Danger,
+        Color Good,
+        Color Warn);
+
+    public static ThemePalette PaletteFor(ThemePresetInfo preset) =>
+        BuildPalette(preset.Background, preset.Surface, preset.Panel, preset.Text, preset.Muted,
+            preset.Accent, preset.AccentAlt);
+
+    public static ThemePalette PaletteFor(AppSettings settings) =>
+        BuildPalette(settings.Background, settings.Surface, settings.Panel, settings.Text, settings.Muted,
+            settings.Accent, settings.Accent2);
+
+    /// <summary>Black or white, whichever reads better on the accent colour.</summary>
+    public static Color OnAccentFor(Color accent) =>
+        Contrast(accent, Colors.Black) >= Contrast(accent, Colors.White) ? Colors.Black : Colors.White;
+
+    /// <summary>WCAG 2.x contrast ratio between two opaque colours.</summary>
+    public static double Contrast(Color first, Color second)
+    {
+        double a = RelativeLuminance(first);
+        double b = RelativeLuminance(second);
+        double lighter = Math.Max(a, b);
+        double darker = Math.Min(a, b);
+        return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    private static double RelativeLuminance(Color color)
+    {
+        static double Channel(byte value)
+        {
+            double channel = value / 255.0;
+            return channel <= 0.03928 ? channel / 12.92 : Math.Pow((channel + 0.055) / 1.055, 2.4);
+        }
+
+        return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+    }
+
+    private static ThemePalette BuildPalette(
+        string backgroundHex,
+        string surfaceHex,
+        string panelHex,
+        string textHex,
+        string mutedHex,
+        string accentHex,
+        string accentAltHex)
+    {
+        Color background = Parse(backgroundHex, "#120a12");
+        Color accent = Parse(accentHex, "#ff5ca8");
+        Color muted = Parse(mutedHex, "#c9a9bd");
+        return new ThemePalette(
+            background,
+            Parse(surfaceHex, "#1b1019"),
+            Parse(panelHex, "#261725"),
+            Parse(textHex, "#fff5fa"),
+            Mix(muted, background, 0.05),
+            accent,
+            Parse(accentAltHex, "#b833ff"),
+            OnAccentFor(accent),
+            EnsureContrast(Parse("#ff6b8b", "#ff6b8b"), background, 4.5),
+            EnsureContrast(Parse("#4ade80", "#4ade80"), background, 4.5),
+            EnsureContrast(Parse("#fbbf24", "#fbbf24"), background, 4.5));
+    }
+
+    /// <summary>Moves a semantic colour toward black/white until it reads on the background.</summary>
+    private static Color EnsureContrast(Color color, Color background, double minimum)
+    {
+        bool darken = Luminance(background) > 0.5;
+        Color candidate = color;
+        for (int step = 0; step < 24 && Contrast(candidate, background) < minimum; step++)
+        {
+            candidate = Mix(candidate, darken ? Colors.Black : Colors.White, 0.1);
+        }
+
+        return candidate;
+    }
+
     public static void Apply(AppSettings settings)
     {
-        Color background = Parse(settings.Background, "#120a12");
-        Color surface = Parse(settings.Surface, "#1b1019");
-        Color panel = Parse(settings.Panel, "#261725");
-        Color text = Parse(settings.Text, "#fff5fa");
-        Color muted = Parse(settings.Muted, "#c9a9bd");
-        Color accent = Parse(settings.Accent, "#ff5ca8");
-        Color accentAlt = Parse(settings.Accent2, "#b833ff");
-        Color danger = Parse("#ff6b8b", "#ff6b8b");
-        Color good = Parse("#4ade80", "#4ade80");
-        Color warn = Parse("#fbbf24", "#fbbf24");
+        ThemePalette palette = PaletteFor(settings);
+        Color background = palette.Background;
+        Color surface = palette.Surface;
+        Color panel = palette.Panel;
+        Color text = palette.Text;
+        Color muted = palette.Muted;
+        Color accent = palette.Accent;
+        Color accentAlt = palette.AccentAlt;
+        Color danger = palette.Danger;
+        Color good = palette.Good;
+        Color warn = palette.Warn;
 
         bool light = Luminance(background) > 0.55;
 
@@ -124,7 +211,7 @@ public static class ThemeManager
         Set("FieldBrush", light ? Mix(surface, Colors.Black, 0.04) : Mix(surface, Colors.Black, 0.24));
         Set("InsetBrush", light ? Mix(background, Colors.Black, 0.05) : Mix(background, Colors.Black, 0.30));
         Set("TextBrush", text);
-        Set("MutedBrush", Mix(muted, background, 0.05));
+        Set("MutedBrush", muted);
         Set("AccentBrush", accent);
         Set("Accent2Brush", accentAlt);
         Set("AccentHoverBrush", Mix(accent, Colors.White, 0.18));
@@ -133,7 +220,7 @@ public static class ThemeManager
         Set("AccentSofterBrush", accent, light ? 0.06 : 0.09);
         Set("AccentLineBrush", accent, 0.42);
         Set("AccentGlowBrush", accentAlt, light ? 0.10 : 0.16);
-        Set("OnAccentBrush", Luminance(accent) > 0.72 ? Colors.Black : Colors.White);
+        Set("OnAccentBrush", palette.OnAccent);
         Set("LineBrush", text, light ? 0.10 : 0.09);
         Set("LineStrongBrush", text, light ? 0.22 : 0.20);
         Set("DangerBrush", danger);

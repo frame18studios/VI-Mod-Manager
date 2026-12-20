@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -544,10 +545,7 @@ public partial class MainWindow
             return;
         }
 
-        int verified = 0;
-        int missing = 0;
-        int modified = 0;
-        int unreadable = 0;
+        var results = new List<(ModRecord Mod, DeploymentAudit Audit)>();
         BeginBusy("Auditing deployed files…");
         _busyBar.IsIndeterminate = false;
         _busyBar.Value = 0;
@@ -559,10 +557,7 @@ public partial class MainWindow
                 _busyText.Text = $"Auditing {index + 1}/{installed.Count}: {mod.Name}…";
                 _busyBar.Value = index * 100.0 / installed.Count;
                 DeploymentAudit audit = await _viewModel.AuditAsync(mod, target);
-                verified += audit.Verified;
-                missing += audit.Missing;
-                modified += audit.Modified;
-                unreadable += audit.Unreadable;
+                results.Add((mod, audit));
             }
 
             _busyBar.Value = 100;
@@ -577,24 +572,75 @@ public partial class MainWindow
             EndBusy();
         }
 
-        var lines = new List<string> { $"{verified} file(s) match their packages." };
-        if (missing > 0)
+        int verified = results.Sum(item => item.Audit.Verified);
+        int missing = results.Sum(item => item.Audit.Missing);
+        int modified = results.Sum(item => item.Audit.Modified);
+        int unreadable = results.Sum(item => item.Audit.Unreadable);
+        bool clean = missing + modified + unreadable == 0;
+
+        Window dialog = CreateStudioWindow(
+            clean ? "Deployment is clean" : "Deployment problems",
+            780,
+            out StackPanel body);
+        body.Children.Add(Ui.Text($"{verified} file(s) match their packages.", "stat"));
+        body.Children.Add(Ui.Muted(
+            $"{missing} missing · {modified} changed outside the app · {unreadable} unreadable",
+            true, 11.5));
+
+        var list = Ui.VStack(6);
+        foreach (var (mod, audit) in results
+                     .OrderByDescending(item => item.Audit.NeedsRepair + item.Audit.Unreadable)
+                     .ThenBy(item => item.Mod.Name, StringComparer.CurrentCultureIgnoreCase))
         {
-            lines.Add($"{missing} file(s) are missing.");
+            var row = Ui.VStack(3);
+            var head = Ui.HStack(8);
+            head.Children.Add(Ui.Text(mod.Name, null, false, 12.5, FontWeight.SemiBold));
+            head.Children.Add(Ui.Badge(audit.IsClean ? "Clean" : "Needs attention",
+                audit.IsClean ? "good" : "warn"));
+            row.Children.Add(head);
+            row.Children.Add(Ui.Muted(
+                $"{audit.Verified} verified · {audit.Missing} missing · {audit.Modified} modified · "
+                + $"{audit.Unreadable} unreadable",
+                true, 10.5));
+
+            if (!audit.IsClean)
+            {
+                var problems = audit.Files
+                    .Where(file => !string.Equals(file.State, "ok", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                foreach (InstalledFileStatus file in problems.Take(8))
+                {
+                    row.Children.Add(Ui.Mono($"{file.State}: {file.Destination}", true));
+                }
+
+                if (problems.Count > 8)
+                {
+                    row.Children.Add(Ui.Muted($"+{problems.Count - 8} more file(s).", true, 10.5));
+                }
+            }
+
+            list.Children.Add(Ui.Inset(row, new Thickness(12, 9)));
         }
 
-        if (modified > 0)
+        body.Children.Add(new ScrollViewer
         {
-            lines.Add($"{modified} file(s) changed outside the app.");
+            Content = list,
+            MaxHeight = 520,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        });
+
+        var footer = Ui.HStack(8);
+        footer.HorizontalAlignment = HorizontalAlignment.Right;
+        footer.Children.Add(Ui.Btn("Close", dialog.Close, "ghost"));
+        if (!clean)
+        {
+            footer.Children.Add(Ui.BusyBtn("Repair drifted", RepairDriftedAsync, "primary"));
         }
 
-        if (unreadable > 0)
-        {
-            lines.Add($"{unreadable} file(s) could not be read.");
-        }
-
-        await Dialogs.Info(this, missing + modified + unreadable == 0 ? "Deployment is clean" : "Deployment problems",
-            string.Join("\n", lines));
+        body.Children.Add(footer);
+        var closeButton = (Button)footer.Children[0];
+        dialog.Opened += (_, _) => closeButton.Focus();
+        await dialog.ShowDialog(this);
     }
 
     private async Task ExportReceiptAsync()

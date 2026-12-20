@@ -104,7 +104,7 @@ error. Nothing is uploaded.
 
 ## Manager integration
 
-The Target page detects `darner.exe` and reports `winmm.dll` as the host:
+The Game page (Integration tab) detects `darner.exe` and reports `winmm.dll` as the host. The game folder is separate from the deploy target:
 
 - **Install loader** writes the host alias (`winmm.dll`) and `VIMM\VIMM.ini` with `enabled=0`. It
   refuses to overwrite a foreign `winmm.dll` or a `VIMM\VIMM.ini` containing keys the app did not
@@ -126,13 +126,13 @@ The embedded copy lives at `src/Loader/VIMM.dll`; `native/build.ps1` refreshes i
 build so the app and the standalone artifact stay the same binary. Installing, changing the mode,
 or removing the loader is preflighted: the folder must be writable and the game must not be
 running (the manager refuses and never kills a process). Each change appends a local record to
-`data/game-sessions.json` (newest 100), shown on the Target page.
+`data/game-sessions.json` (newest 100), shown on the Game page (Sessions tab).
 
-The Target page also lists the found `.asi` files (enabled and `.asi.disabled`), summarizes the last
-loader log run (loaded/failed), edits `safe_mode` and `delay_ms`, pins a load order
-(`VIMM\asi-load-order.txt`), and shows the session history. A fingerprint of the game executable
+The Game page (Integration tab) also lists the found `.asi` files (enabled and `.asi.disabled`), summarizes the last
+loader log run (loaded/failed) with a bounded copyable tail, edits `safe_mode` and `delay_ms`, pins a load order
+(`VIMM\asi-load-order.txt`), and shows the session history on its own tab. A fingerprint of the game executable
 (length, write time, capped SHA-256) is recorded with each session; a later change is reported as a
-possible game update. No game launch is implemented.
+possible game update. Launching the game is an explicit, confirmed action and is never automatic.
 
 ## Build
 

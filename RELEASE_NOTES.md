@@ -11,8 +11,9 @@ v1.0 is the stable release. It includes the v0.5 feature set plus the data-safet
 - **Release tooling** - local diagnostics bundle, progress/ETA, performance budget, checksum packaging, signing verification and `vimm release-check`.
 - **CLI** - read-only checks plus collections, delta, tree, saves and release-check commands.
 - **Updates and dependencies** - saved source links can be checked and, after confirmation, updated; dependency order and missing/disabled/cyclic requirements are reported.
+- **Redesigned desktop interface** - eight grouped destinations (Home, Library, Load order, Profiles, Game, Target, Activity, Settings) with composite tabs, a Home command center and live state pill, a first-run setup wizard, toast feedback with **Undo**, an **F1** shortcut sheet, keyboard-reachable lists and forms, remembered window size and Library layout, and contrast-checked theme presets.
 
-Verification: `dotnet build src/ViModManager.csproj -c Release --nologo` - 0 warnings, 0 errors; `dotnet test tests/ViModManager.Tests.csproj -c Release --nologo` - 339/339 passed. Version label: `1.0`.
+Verification: `dotnet build src/ViModManager.csproj -c Release --nologo` - 0 warnings, 0 errors; `dotnet test tests/ViModManager.Tests.csproj -c Release --nologo` - 364/364 passed. Version label: `1.0`.
 
 Signing: builds are unsigned while the SignPath application is pending. Verify downloads with `SHA256SUMS.txt`.
 # VI Mod Manager — v0.5
