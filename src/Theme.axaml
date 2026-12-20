@@ -188,6 +188,10 @@
     <Setter Property="Background" Value="Transparent" />
   </Style>
 
+  <Style Selector="Button.icon PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+  </Style>
+
   <!-- Row receiving a dragged load-order entry. -->
   <Style Selector="Border.drop-target">
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />

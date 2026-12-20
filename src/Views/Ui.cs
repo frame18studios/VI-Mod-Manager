@@ -235,6 +235,38 @@ internal static class Ui
         return button;
     }
 
+    /// <summary>Icon-only action button with a centred vector glyph and a screen-reader name.</summary>
+    public static Button IconButton(Control icon, Action click, string tip, string? classes = null)
+    {
+        var button = new Button
+        {
+            Content = icon,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(5),
+            MinWidth = 30,
+            MinHeight = 30,
+        };
+        AddClasses(button, "icon " + classes);
+        ToolTip.SetTip(button, tip);
+        button.IsTabStop = true;
+        AutomationProperties.SetName(button, tip);
+        AutomationProperties.SetHelpText(button, tip);
+        button.Click += async (_, _) =>
+        {
+            try
+            {
+                click();
+            }
+            catch (Exception exception)
+            {
+                await ReportErrorAsync(button, tip, exception);
+            }
+        };
+
+        return button;
+    }
+
     // ----------------------------------------------------------- design system
     /// <summary>Consistent page title block with a one-line subtitle and optional right-aligned actions.</summary>
     public static Control PageHeader(string title, string subtitle, Control? actions = null)

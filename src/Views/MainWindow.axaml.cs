@@ -265,9 +265,10 @@ public partial class MainWindow : Window
         var versionBadge = Ui.Badge($"{AppInfo.DisplayVersion} · {AppInfo.Channel}", "accent");
         versionBadge.VerticalAlignment = VerticalAlignment.Center;
 
-        var reload = Ui.IconBtn("↻",
+        var reload = Ui.IconButton(Icons.Vector(Icons.Refresh, 13),
             () => Ui.RunGuarded(this, "Check for updates", CheckForAppUpdateAsync),
             "Check for updates");
+        reload.VerticalAlignment = VerticalAlignment.Center;
         reload.Margin = new Thickness(8, 0, 0, 0);
 
         var versionRow = Ui.HStack(0);

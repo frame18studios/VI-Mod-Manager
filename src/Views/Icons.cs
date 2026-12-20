@@ -35,6 +35,7 @@ internal static class Icons
     public const string Warning = "M1,21 H23 L12,2 L1,21 Z M13,18 H11 V16 H13 V18 Z M13,14 H11 V10 H13 V14 Z";
     public const string Health = "M12,2 L4,6 V11 C4,16.5 7.6,20.7 12,22 C16.4,20.7 20,16.5 20,11 V6 Z M13,7 H11 V10 H8 V12 H11 V17 H13 V12 H16 V10 H13 Z";
     public const string Trash = "M9,3 H15 L16,4 H20 V6 H4 V4 H8 Z M6,7 H18 V20 A1,1 0 0 1 17,21 H7 A1,1 0 0 1 6,20 Z M9,10 V18 H11 V10 Z M13,10 V18 H15 V10 Z";
+    public const string Refresh = "M17.65,6.35 C16.2,4.9 14.21,4 12,4 A8,8 0 0,0 4,12 A8,8 0 0,0 12,20 C15.73,20 18.84,17.45 19.73,14 H17.65 C16.83,16.33 14.61,18 12,18 A6,6 0 0,1 6,12 A6,6 0 0,1 12,6 C13.66,6 15.14,6.69 16.22,7.78 L13,11 H20 V4 Z";
 
     public static PathIcon Vector(string pathData, double size = 15, IBrush? foreground = null)
     {
