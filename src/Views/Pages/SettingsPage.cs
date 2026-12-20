@@ -5,11 +5,13 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using ViModManager.Core;
 using ViModManager.Models;
@@ -53,6 +55,7 @@ public partial class MainWindow
     private TextBlock _dedupeInfo = null!;
     private StackPanel _storageLedgerPanel = null!;
     private TextBlock _adapterInfo = null!;
+    private TextBlock _updateStatus = null!;
     private bool _suppressSettingEvents;
     private int _settingsTabIndex;
 
@@ -812,6 +815,100 @@ public partial class MainWindow
         return root;
     }
 
+    private async Task InstallUpdateFromFileAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose a VI Mod Manager build",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("VI Mod Manager executable")
+                {
+                    Patterns = new[] { "ViModManager*.exe" },
+                },
+                new FilePickerFileType("Executables") { Patterns = new[] { "*.exe" } },
+            },
+        });
+        string? path = files.Count == 0 ? null : files[0].TryGetLocalPath();
+        if (path is null)
+        {
+            return;
+        }
+
+        AppUpdateCandidate candidate;
+        try
+        {
+            candidate = await Task.Run(() => AppUpdate.Inspect(path));
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException
+                or FileNotFoundException)
+        {
+            _updateStatus.Text = "Could not read that build: " + exception.Message;
+            return;
+        }
+
+        if (!candidate.LooksLikeOurApp)
+        {
+            _updateStatus.Text = "That file does not look like a VI Mod Manager build: " + candidate.Detail;
+            await Dialogs.Info(this, "Not a VI Mod Manager build",
+                "That executable does not identify itself as VI Mod Manager, so it was not installed.\n\n"
+                + candidate.Detail);
+            return;
+        }
+
+        string? current = Environment.ProcessPath;
+        if (current is null)
+        {
+            _updateStatus.Text = "The running executable path is unknown.";
+            return;
+        }
+
+        AppUpdateSwapPlan plan = AppUpdate.Plan(current, candidate.Path);
+        if (!plan.CanApply)
+        {
+            _updateStatus.Text = plan.Detail;
+            await Dialogs.Info(this, "Cannot install this update", plan.Detail);
+            return;
+        }
+
+        bool confirmed = await Dialogs.Confirm(this, "Install update",
+            $"Replace this running build with {candidate.Version} "
+            + $"({PackageFetcher.FormatBytes(candidate.Bytes)})?\n\n"
+            + $"SHA-256\n{candidate.Sha256}\n\n"
+            + $"The current EXE is kept as\n{plan.BackupExe}\nuntil the new build starts. "
+            + "Settings, mods, profiles and backups live outside the EXE and are not touched. "
+            + "The app restarts now.",
+            "Install and restart", danger: true);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => AppUpdate.Swap(plan));
+            AppUpdate.StartAfterExit(Environment.ProcessId, plan.CurrentExe);
+            _updateStatus.Text = "Updated. Restarting…";
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                desktop.Shutdown();
+            }
+            else
+            {
+                Close();
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _updateStatus.Text = "Update failed: " + exception.Message;
+            await Dialogs.Info(this, "Update failed",
+                exception.Message + "\n\nNothing was lost: the previous build is still at\n" + plan.BackupExe);
+        }
+    }
+
     private async Task CreateDiagnosticsBundleAsync()
     {
         try
@@ -1034,15 +1131,20 @@ public partial class MainWindow
         aboutBody.Children.Add(Ui.Muted(AppInfo.SigningStatus, true, 11.5));
         root.Children.Add(aboutCard);
 
-        var (updateCard, updateBody) = SectionCard("Updates", "This app does not update itself");
+        var (updateCard, updateBody) = SectionCard("Updates", "Manual, verified updates only");
         updateBody.Children.Add(Ui.Muted(
-            "There is no auto-updater and no background network. New builds are published on the releases page; "
-            + "download the EXE and verify it against SHA256SUMS.txt.",
+            "There is no auto-updater and no background network. Download a new build from the releases page, "
+            + "then install it here: the EXE is replaced and the app restarts. Settings, mods, profiles and "
+            + "backups live outside the EXE and are kept.",
             true, 11.5));
-        var releases = Ui.Btn("Open releases page", () => OpenUrlInBrowser(
-            "https://github.com/frame18studios/VI-Mod-Manager/releases"), "soft chip");
-        releases.HorizontalAlignment = HorizontalAlignment.Left;
-        updateBody.Children.Add(releases);
+        var updateRow = new WrapPanel();
+        updateRow.Children.Add(Spaced(Ui.Btn("Open releases page", () => OpenUrlInBrowser(
+            "https://github.com/frame18studios/VI-Mod-Manager/releases"), "soft chip")));
+        updateRow.Children.Add(Spaced(Ui.BusyBtn("Install update from file…", InstallUpdateFromFileAsync,
+            "ghost chip", "Replace this build with a downloaded VI Mod Manager EXE and restart")));
+        updateBody.Children.Add(updateRow);
+        _updateStatus = Ui.Muted("", true, 11);
+        updateBody.Children.Add(_updateStatus);
         root.Children.Add(updateCard);
 
         var (formatCard, formatBody) = SectionCard("Supported formats");
